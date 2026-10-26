@@ -37,42 +37,6 @@ $announcements = [
 <p><a href="' . SITE_URL . '/contact.php#assessment" style="font-weight:700;color:var(--gold);">Book Your Free Assessment →</a></p>',
     ],
     [
-        'id'       => 'parkwood-partnership-2026',
-        'tag'      => 'Partnership',
-        'tag_color'=> 'rgba(10,22,40,.08)',
-        'tag_text' => 'var(--navy)',
-        'icon'     => 'fa-handshake',
-        'icon_bg'  => '#e0e7ff',
-        'icon_color'=> '#3730a3',
-        'title'    => 'TPA × Parkwood Academy — Official Academic Partnership',
-        'short'    => 'Talent Pool Academy is proud to announce an official partnership with Parkwood Academy. Exclusive support, priority enrolment, and a free assessment for all Parkwood Academy families.',
-        'date'     => 'From June 2026',
-        'date_icon'=> 'fa-calendar-alt',
-        'has_more'  => true,
-        'more_url'  => SITE_URL . '/parkwood-academy.php',
-        'full_content' => '<p>We are delighted to announce that <strong>Talent Pool Academy</strong> has entered into an <strong>official academic partnership with Parkwood Academy</strong>.</p>
-<p>Through this partnership, <strong>Parkwood Academy families</strong> will receive:</p>
-<ul>
-  <li><strong>Priority enrolment</strong> &amp; fast-track free assessments</li>
-  <li>Tuition that is <strong>curriculum-aligned</strong> to Parkwood Academy\'s scheme of work</li>
-  <li>Regular <strong>progress reports</strong> shared with parents</li>
-  <li>A dedicated point of contact for Parkwood Academy families</li>
-  <li>A <strong>completely free 60-minute diagnostic assessment</strong> — no obligation to enrol</li>
-</ul>
-<h5>Courses Available to Parkwood Academy Students</h5>
-<ul>
-  <li>Key Stage 1 &amp; 2 (Year 1–6)</li>
-  <li>SATs Preparation (Year 2 &amp; Year 6)</li>
-  <li>11 Plus Preparation (Year 3–6)</li>
-  <li>Key Stage 3 (Year 7–9)</li>
-  <li>GCSE (Year 10–11)</li>
-  <li>A-Level (Year 12–13)</li>
-  <li>Adult Learning</li>
-</ul>
-<p>To book your <strong>free assessment</strong> or find out more, visit the dedicated page or contact us directly.</p>
-<p><a href="' . SITE_URL . '/parkwood-academy.php" style="font-weight:700;color:var(--gold);">Learn More &amp; Book Free Assessment →</a></p>',
-    ],
-    [
         'id'       => 'summer-camp-2026',
         'tag'      => 'Holiday Camp',
         'tag_color'=> 'rgba(255,111,0,.12)',

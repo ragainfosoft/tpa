@@ -23,7 +23,6 @@
             <li><a href="<?= SITE_URL ?>/contact.php">Contact</a></li>
             <li><a href="<?= SITE_URL ?>/student/index.php">Student Login</a></li>
             <li><a href="<?= SITE_URL ?>/parent/index.php">Parent Login</a></li>
-            <li><a href="<?= SITE_URL ?>/parkwood-academy.php"><i class="fas fa-handshake me-1" aria-hidden="true"></i>Parkwood Academy</a></li>
           </ul>
         </div>
         <div class="col-sm-6 col-lg-2">
