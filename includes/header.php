@@ -56,6 +56,32 @@ $_ld_org = [
 <html lang="en-GB">
 
 <head>
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=AW-10834305708"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+
+    gtag('config', 'AW-10834305708');
+  </script>
+
+  <!-- Google Ads conversion: Free Assessments -->
+  <script>
+  function gtag_report_conversion(url) {
+    var callback = function () {
+      if (typeof(url) != 'undefined') {
+        window.location = url;
+      }
+    };
+    gtag('event', 'conversion', {
+        'send_to': 'AW-10834305708/XcjgCM6-oY4YEKzFma4o',
+        'event_callback': callback
+    });
+    return false;
+  }
+  </script>
+
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
@@ -118,11 +144,6 @@ $_ld_org = [
         <i class="fas fa-graduation-cap me-1" aria-hidden="true"></i>
         <strong>September Batches Now Open!</strong> Maths · English · VR · NVR — group &amp; one-to-one, in-centre or online.
         <a href="<?= SITE_URL ?>/contact.php#assessment" style="margin-left:.4rem;">Enrol Now →</a>
-      </span>
-      <span class="ann-slide" aria-hidden="true">
-        <i class="fas fa-handshake me-1" aria-hidden="true"></i>
-        <strong>TPA × Parkwood Academy Partnership</strong> — Free assessment for all Parkwood Academy families.
-        <a href="<?= SITE_URL ?>/parkwood-academy.php" style="margin-left:.4rem;">Find Out More →</a>
       </span>
     </div>
     <button class="announcement-bar-close" id="announcementClose" aria-label="Dismiss announcement"><i class="fas fa-times" aria-hidden="true"></i></button>

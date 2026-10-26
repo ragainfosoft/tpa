@@ -46,6 +46,32 @@ $isStarted = !empty($class['started_at']);
 <!DOCTYPE html>
 <html lang="en-GB">
 <head>
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-10834305708"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+
+      gtag('config', 'AW-10834305708');
+    </script>
+
+    <!-- Google Ads conversion: Free Assessments -->
+    <script>
+    function gtag_report_conversion(url) {
+      var callback = function () {
+        if (typeof(url) != 'undefined') {
+          window.location = url;
+        }
+      };
+      gtag('event', 'conversion', {
+          'send_to': 'AW-10834305708/XcjgCM6-oY4YEKzFma4o',
+          'event_callback': callback
+      });
+      return false;
+    }
+    </script>
+
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Live Class: <?= h($class['title'] ?: $class['batch_name']) ?> | TPA</title>

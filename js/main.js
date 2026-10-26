@@ -275,6 +275,7 @@ document.addEventListener('DOMContentLoaded', function () {
       .then(() => {
         btn.innerHTML = '<i class="fas fa-check me-2"></i>Message Sent!';
         btn.style.background = '#28a745';
+        if (typeof gtag_report_conversion === 'function') gtag_report_conversion();
         setTimeout(() => { TpaForm.btnReset(btn); contactForm.reset(); contactForm.querySelectorAll('.is-valid').forEach(f => f.classList.remove('is-valid')); }, 4000);
       })
       .catch(() => {
@@ -306,6 +307,7 @@ document.addEventListener('DOMContentLoaded', function () {
       })
       .then(() => {
         form.innerHTML = '<div class="tpa-form-success"><i class="fas fa-check-circle"></i><div><strong>Thank you!</strong> We\'ll be in touch within one working day to confirm your place.</div></div>';
+        if (typeof gtag_report_conversion === 'function') gtag_report_conversion();
       })
       .catch(() => {
         btn.innerHTML = '<i class="fas fa-exclamation-circle me-2"></i>Try Again';
