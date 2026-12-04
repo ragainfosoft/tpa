@@ -106,6 +106,8 @@ $openInvoices = $db->query("
 
 $connected = FreeAgentService::isConnected() && getSetting('freeagent_bank_account_url') !== '';
 $lastSynced = getSetting('freeagent_last_synced_at');
+$bankBalance = getSetting('freeagent_bank_balance');
+$balanceUpdatedAt = getSetting('freeagent_balance_updated_at');
 
 $page_title   = 'Bank Transactions';
 $page_section = 'fees';
@@ -123,9 +125,19 @@ require_once __DIR__ . '/../includes/header.php';
     <a href="../settings/index.php?tab=freeagent">Set it up under Settings → FreeAgent</a>.
   </div>
 <?php else: ?>
-  <div class="alert alert-secondary small d-flex justify-content-between align-items-center">
-    <span><i class="bi bi-arrow-repeat me-2"></i>Last synced from FreeAgent: <?= $lastSynced ? formatDateTime($lastSynced) : 'never yet' ?></span>
-    <span class="text-muted">Sync runs automatically every 15 minutes via cron.</span>
+  <div class="alert alert-secondary small d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <span>
+      <i class="bi bi-arrow-repeat me-2"></i>Last synced: <?= $lastSynced ? formatDateTime($lastSynced) : 'never yet' ?>
+      <?php if ($bankBalance !== ''): ?>
+        <span class="ms-3"><i class="bi bi-cash-stack me-1"></i>Bank balance: <strong><?= formatMoney($bankBalance) ?></strong>
+          <span class="text-muted">(as of <?= $balanceUpdatedAt ? formatDateTime($balanceUpdatedAt) : '—' ?>)</span>
+        </span>
+      <?php endif; ?>
+    </span>
+    <span class="d-flex gap-2 align-items-center">
+      <a href="../cron/sync-freeagent-transactions.php" target="_blank" class="btn btn-sm btn-outline-dark" onclick="return confirm('Run a sync now? This fetches new transactions since the last run.')">Sync Now</a>
+      <a href="../cron/sync-freeagent-transactions.php?deep=1" target="_blank" class="btn btn-sm btn-outline-secondary" onclick="return confirm('Run a deep 180-day consistency check? Slower — re-checks everything, not just new transactions.')">Deep Check</a>
+    </span>
   </div>
 <?php endif; ?>
 

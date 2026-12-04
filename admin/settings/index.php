@@ -378,9 +378,17 @@ function sval(array $cfg, string $key): string { return htmlspecialchars($cfg[$k
     <?php endif; ?>
 
     <div class="alert alert-secondary small mb-0">
-      <strong>Last synced:</strong> <?= $cfg['freeagent_last_synced_at'] ?? '' ? formatDateTime($cfg['freeagent_last_synced_at']) : 'never yet' ?><br>
-      Transactions are reviewed and confirmed on <a href="../fees/bank-transactions.php">Fees → Bank Transactions</a>.
-      Sync runs via cron — add to crontab: <code class="small">*/15 * * * * /usr/bin/php <?= realpath(__DIR__ . '/../cron/sync-freeagent-transactions.php') ?></code>
+      <strong>Last synced:</strong> <?= ($cfg['freeagent_last_synced_at'] ?? '') !== '' ? formatDateTime($cfg['freeagent_last_synced_at']) : 'never yet' ?>
+      <?php if (($cfg['freeagent_bank_balance'] ?? '') !== ''): ?>
+        &nbsp;·&nbsp; <strong>Bank balance:</strong> £<?= number_format((float) $cfg['freeagent_bank_balance'], 2) ?>
+        <span class="text-muted">(as of <?= ($cfg['freeagent_balance_updated_at'] ?? '') !== '' ? formatDateTime($cfg['freeagent_balance_updated_at']) : '—' ?>)</span>
+      <?php endif; ?>
+      <br>
+      Transactions are reviewed and confirmed on <a href="../fees/bank-transactions.php">Fees → Bank Transactions</a>,
+      which also has <strong>Sync Now</strong> / <strong>Deep Check</strong> buttons for an on-demand run.<br>
+      Add both to crontab — the 15-minute run picks up new transactions, the nightly one re-checks the full 180-day window in case anything was edited/backdated in FreeAgent or a run was missed:
+      <br><code class="small">*/15 * * * * /usr/bin/php <?= realpath(__DIR__ . '/../cron/sync-freeagent-transactions.php') ?></code>
+      <br><code class="small">0 3 * * * /usr/bin/php <?= realpath(__DIR__ . '/../cron/sync-freeagent-transactions.php') ?> --deep</code>
     </div>
 
   <?php elseif ($tab === 'reminders'): ?>

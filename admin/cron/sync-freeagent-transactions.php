@@ -2,8 +2,20 @@
 <?php
 // =====================================================
 // TPA IMS — Cron Job: FreeAgent Bank Feed Sync
-// Schedule: every 15–30 minutes
-//   crontab: */15 * * * * /usr/bin/php /path/to/tpaAG/admin/cron/sync-freeagent-transactions.php
+// Schedule:
+//   */15 * * * *  /usr/bin/php /path/to/tpaAG/admin/cron/sync-freeagent-transactions.php
+//   0 3   * * *   /usr/bin/php /path/to/tpaAG/admin/cron/sync-freeagent-transactions.php --deep
+//
+// The 15-minute run pulls new/updated bank_transactions since the last sync
+// (or the last 180 days, on first connection) and updates the bank balance.
+// The nightly --deep run ignores the incremental cursor and re-pulls the
+// full 180-day window, as a consistency check against transactions FreeAgent
+// edited/backdated in a way "updated_since" might not surface, or a run that
+// silently never happened (a dead cron, a long outage, ...).
+//
+// Can also be triggered on demand by an admin from Fees → Bank Transactions
+// or Settings → FreeAgent ("Sync Now" / "Run Deep Check") — hence the
+// web-vs-CLI auth split below, matching admin/cron/process-recurring.php.
 //
 // Pulls bank_transactions from FreeAgent for the configured bank account,
 // stages every money-in transaction in `bank_transactions`, and
@@ -25,8 +37,17 @@ require_once dirname(__DIR__) . '/includes/functions.php';
 require_once dirname(__DIR__) . '/includes/auth.php';
 require_once dirname(__DIR__) . '/includes/FreeAgentService.php';
 
+// If run from web, require an admin session. Real cron (CLI) skips auth.
+$isCli = php_sapi_name() === 'cli';
+if (!$isCli) {
+    startSecureSession();
+    requireRole(['admin']);
+    header('Content-Type: text/plain');
+}
+$deep = $isCli ? in_array('--deep', $argv ?? [], true) : isset($_GET['deep']);
+
 $db = getDB();
-echo "[" . date('Y-m-d H:i:s') . "] FreeAgent sync started\n";
+echo "[" . date('Y-m-d H:i:s') . "] FreeAgent sync started" . ($deep ? ' (deep check)' : '') . "\n";
 
 if (!FreeAgentService::isConnected()) {
     echo "  Not connected — connect FreeAgent under Settings → FreeAgent first. Exiting.\n";
@@ -39,12 +60,30 @@ if ($bankAccountUrl === '') {
     exit(0);
 }
 
+// Bank balance — cheap enough to refresh on every run, incremental or deep.
+$accounts = FreeAgentService::listBankAccounts();
+foreach ($accounts as $acc) {
+    if (($acc['url'] ?? '') === $bankAccountUrl) {
+        $saveSetting = $db->prepare('INSERT INTO settings (`key`, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)');
+        $saveSetting->execute(['freeagent_bank_balance', $acc['current_balance'] ?? '']);
+        $saveSetting->execute(['freeagent_balance_updated_at', date('c')]);
+        echo "  Bank balance: £" . number_format((float) ($acc['current_balance'] ?? 0), 2) . "\n";
+        break;
+    }
+}
+
 $lastSynced = getSetting('freeagent_last_synced_at');
-$transactions = FreeAgentService::listBankTransactions(
-    $bankAccountUrl,
-    $lastSynced !== '' ? $lastSynced : null,
-    $lastSynced === '' ? date('Y-m-d', strtotime('-180 days')) : null
-);
+$lookbackDays = 180;
+if ($deep) {
+    // Ignore the incremental cursor entirely and re-pull the full window.
+    $transactions = FreeAgentService::listBankTransactions($bankAccountUrl, null, date('Y-m-d', strtotime("-{$lookbackDays} days")));
+} else {
+    $transactions = FreeAgentService::listBankTransactions(
+        $bankAccountUrl,
+        $lastSynced !== '' ? $lastSynced : null,
+        $lastSynced === '' ? date('Y-m-d', strtotime("-{$lookbackDays} days")) : null
+    );
+}
 echo "  Fetched " . count($transactions) . " transaction(s) from FreeAgent\n";
 
 $openInvoices = $db->query("
@@ -107,7 +146,8 @@ foreach ($transactions as $tx) {
     }
 }
 
-$db->prepare('UPDATE settings SET value = ? WHERE `key` = ?')->execute([date('c'), 'freeagent_last_synced_at']);
+$db->prepare('INSERT INTO settings (`key`, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)')
+   ->execute(['freeagent_last_synced_at', date('c')]);
 
 echo "[" . date('Y-m-d H:i:s') . "] Done. Staged $staged, auto-matched $autoMatched, suggested $suggested.\n";
 
