@@ -28,13 +28,13 @@ if ($code === '' || $state === '' || !hash_equals($expectedState, $state)) {
 }
 
 $redirectUri = rtrim(SITE_URL, '/') . '/integrations/freeagent-callback.php';
-$ok = FreeAgentService::exchangeCode($code, $redirectUri);
+$ok = FreeAgentService::exchangeCode($code, $redirectUri) && FreeAgentService::isConnected();
 
 if ($ok) {
     logActivity('freeagent_connected', 'FreeAgent bank feed connected');
     setFlash('success', '✅ Connected to FreeAgent. Now pick which bank account to sync below.');
 } else {
-    setFlash('danger', 'FreeAgent did not return a valid token. Check the Client ID/Secret and try again.');
+    setFlash('danger', 'FreeAgent returned a token but it could not be saved — check that migrations/005_freeagent_bank_sync.sql has been run on this database, then try connecting again.');
 }
 header('Location: ' . SITE_URL . '/settings/index.php?tab=freeagent');
 exit;

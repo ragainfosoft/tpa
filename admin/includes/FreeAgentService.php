@@ -91,13 +91,18 @@ class FreeAgentService {
 
     private static function persistTokens(array $tok): void {
         $db = getDB();
-        $stmt = $db->prepare('UPDATE settings SET value = ? WHERE `key` = ?');
-        $stmt->execute([$tok['access_token'], 'freeagent_access_token']);
+        // INSERT..ON DUPLICATE rather than a plain UPDATE: if migrations/005 hasn't
+        // been run yet on this database, these setting rows don't exist and an
+        // UPDATE would silently affect 0 rows — tokens would look "saved" but
+        // vanish on the next page load. This way the row is created either way.
+        $stmt = $db->prepare('INSERT INTO settings (`key`, value) VALUES (?, ?)
+                              ON DUPLICATE KEY UPDATE value = VALUES(value)');
+        $stmt->execute(['freeagent_access_token', $tok['access_token']]);
         if (!empty($tok['refresh_token'])) {
-            $stmt->execute([$tok['refresh_token'], 'freeagent_refresh_token']);
+            $stmt->execute(['freeagent_refresh_token', $tok['refresh_token']]);
         }
         $expiresAt = time() + (int)($tok['expires_in'] ?? 3600) - 60; // 60s safety margin
-        $stmt->execute([$expiresAt, 'freeagent_token_expires_at']);
+        $stmt->execute(['freeagent_token_expires_at', $expiresAt]);
     }
 
     /**
