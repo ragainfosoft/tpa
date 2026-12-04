@@ -12,6 +12,10 @@ require_once __DIR__ . '/functions.php';
 
 class FreeAgentService {
 
+    // FreeAgent rejects requests with no User-Agent header (HTTP 400:
+    // "User agent http header not set") — identify the app per their convention.
+    private const USER_AGENT = 'Talent Pool Academy IMS (enquiry@talentpoolacademy.com)';
+
     /** @return string e.g. https://api.freeagent.com/v2 or the sandbox host */
     private static function apiBase(): string {
         return getSetting('freeagent_environment') === 'sandbox'
@@ -75,6 +79,7 @@ class FreeAgentService {
             CURLOPT_POSTFIELDS     => http_build_query($params),
             CURLOPT_USERPWD        => getSetting('freeagent_client_id') . ':' . getSetting('freeagent_client_secret'),
             CURLOPT_HTTPHEADER     => ['Content-Type: application/x-www-form-urlencoded'],
+            CURLOPT_USERAGENT      => self::USER_AGENT,
             CURLOPT_TIMEOUT        => 15,
         ]);
         $raw  = curl_exec($ch);
@@ -137,7 +142,8 @@ class FreeAgentService {
                 'Authorization: Bearer ' . $token,
                 'Accept: application/json',
             ],
-            CURLOPT_TIMEOUT => 20,
+            CURLOPT_USERAGENT => self::USER_AGENT,
+            CURLOPT_TIMEOUT   => 20,
         ]);
         $raw      = curl_exec($ch);
         $code     = curl_getinfo($ch, CURLINFO_HTTP_CODE);
