@@ -11,6 +11,22 @@ requireLogin(SITE_URL . '/login.php');
 
 $db = getDB();
 
+// Guard against migrations/005_freeagent_bank_sync.sql not having been run yet
+// on this database — without this, every query below throws an uncaught
+// PDOException ("Table 'bank_transactions' doesn't exist"), which looks like
+// a blank page whenever display_errors is off (as it should be in production).
+try {
+    $db->query('SELECT 1 FROM bank_transactions LIMIT 1');
+} catch (Throwable $e) {
+    $page_title   = 'Bank Transactions';
+    $page_section = 'fees';
+    require_once __DIR__ . '/../includes/header.php';
+    echo '<div class="alert alert-danger"><strong>Setup needed:</strong> the <code>bank_transactions</code> table doesn\'t exist yet. '
+       . 'Run <code>migrations/005_freeagent_bank_sync.sql</code> against this database (via phpMyAdmin), then reload this page.</div>';
+    require_once __DIR__ . '/../includes/footer.php';
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     $action = $_POST['action'] ?? '';

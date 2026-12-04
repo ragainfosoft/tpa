@@ -14,17 +14,25 @@ $tab = $_GET['tab'] ?? 'general';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $keys = $_POST['settings'] ?? [];
-    // INSERT..ON DUPLICATE so a newly-introduced setting key saves on the
-    // first attempt instead of silently doing nothing.
-    $stmt = $db->prepare('INSERT INTO settings (`key`, value) VALUES (?, ?)
-                          ON DUPLICATE KEY UPDATE value = VALUES(value)');
-    foreach ($keys as $key => $value) {
-        $stmt->execute([$key, trim($value)]);
+    try {
+        $keys = $_POST['settings'] ?? [];
+        // INSERT..ON DUPLICATE so a newly-introduced setting key saves on the
+        // first attempt instead of silently doing nothing.
+        $stmt = $db->prepare('INSERT INTO settings (`key`, value) VALUES (?, ?)
+                              ON DUPLICATE KEY UPDATE value = VALUES(value)');
+        foreach ($keys as $key => $value) {
+            $stmt->execute([$key, trim((string) $value)]);
+        }
+        logActivity('settings_saved', "Settings [{$tab}] updated");
+        setFlash('success', 'Settings saved successfully.');
+    } catch (Throwable $e) {
+        // Surface the real error instead of a blank page — a save that throws
+        // (e.g. a column added by a migration that hasn't been run yet) used
+        // to die silently whenever display_errors is off, as it should be in
+        // production.
+        error_log('Settings save failed [' . $tab . ']: ' . $e->getMessage());
+        setFlash('danger', 'Settings save failed: ' . $e->getMessage());
     }
-    // Clear getSetting cache by doing nothing (page reload)
-    logActivity('settings_saved', "Settings [{$tab}] updated");
-    setFlash('success', 'Settings saved successfully.');
     header('Location: index.php?tab=' . $tab);
     exit;
 }
