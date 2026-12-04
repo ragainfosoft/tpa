@@ -21,6 +21,7 @@ echo "[" . date('Y-m-d H:i:s') . "] Auto-invoice cron started\n";
 // Fetch active payment schedules where next_invoice_date = today or earlier
 $schedules = $db->prepare("SELECT sps.*, fs.name as fee_name, fs.amount, fs.frequency,
     CONCAT(s.first_name,' ',s.last_name) as student_name, s.id as student_id,
+    s.student_ref, s.credit_balance,
     p.parent_name, p.email, p.phone, p.whatsapp, p.id as parent_id
     FROM student_payment_schedules sps
     JOIN fee_structures fs ON sps.fee_structure_id = fs.id
@@ -47,22 +48,39 @@ foreach ($schedules as $sch) {
     elseif ($_freq === 'annual')       $periodLabel = 'Annual 20' . date('Y', strtotime($dueDate));
     else                               $periodLabel = date('F Y', strtotime($dueDate));
 
-    // Create invoice
-    $db->prepare("INSERT INTO invoices (invoice_number, student_id, schedule_id, amount, discount, amount_due, period_label, due_date, status, created_by)
-                  VALUES (?,?,?,?,0,?,?,?,'unpaid',0)")
-       ->execute([$invoiceNum, $sch['student_id'], $sch['id'], $amount, $amount, $periodLabel, $dueDate]);
+    // Draw down any advance credit from a prior overpaid bank transfer before billing the parent
+    $creditAvailable = (float) $sch['credit_balance'];
+    $creditApplied    = min($creditAvailable, $amount);
+    $amountDue        = round($amount - $creditApplied, 2);
+    $invStatus        = $amountDue <= 0 ? 'paid' : 'unpaid';
 
-    echo "  Created invoice $invoiceNum for {$sch['student_name']} (£$amount due $dueDate)\n";
+    if ($creditApplied > 0) {
+        $db->prepare('UPDATE students SET credit_balance = credit_balance - ? WHERE id = ?')
+           ->execute([$creditApplied, $sch['student_id']]);
+    }
+
+    // Create invoice
+    $db->prepare("INSERT INTO invoices (invoice_number, student_id, schedule_id, amount, discount, amount_due, period_label, due_date, status, notes, created_by)
+                  VALUES (?,?,?,?,0,?,?,?,?,?,0)")
+       ->execute([$invoiceNum, $sch['student_id'], $sch['id'], $amount, $amountDue, $periodLabel, $dueDate, $invStatus,
+                  $creditApplied > 0 ? formatMoney($creditApplied) . ' advance credit applied automatically' : null]);
+
+    echo "  Created invoice $invoiceNum for {$sch['student_name']} (£$amount"
+       . ($creditApplied > 0 ? ", £{$creditApplied} credit applied, £{$amountDue} due" : " due")
+       . " $dueDate)\n";
     $created++;
 
-    // Notify parent via WhatsApp + email
-    if ($sch['whatsapp'] ?: $sch['phone']) {
-        $wa->sendText($sch['whatsapp'] ?: $sch['phone'],
-            "Dear {$sch['parent_name']},\n\nYour invoice for {$sch['student_name']} is now available.\n\n📋 Invoice: $invoiceNum\n💰 Amount: £$amount\n📅 Due: $dueDate\n\nPlease pay via BACS:\n" . getSetting('bank_name') . "\nAcc: " . getSetting('bank_account') . "\nSort: " . getSetting('bank_sort_code') . "\nRef: {$sch['student_name']}\n\nThank you - Talent Pool Academy",
-            $sch['parent_id']);
-    }
-    if ($sch['email']) {
-        EmailService::sendInvoiceCreated($sch['email'], $sch['parent_name'], $sch['student_name'], formatMoney($amount), $dueDate, $invoiceNum, $periodLabel, $sch['parent_id']);
+    // Notify parent via WhatsApp + email — skip entirely if credit covered the invoice in full
+    if ($amountDue > 0) {
+        if ($sch['whatsapp'] ?: $sch['phone']) {
+            $creditLine = $creditApplied > 0 ? "\n✅ " . formatMoney($creditApplied) . " advance credit applied automatically" : '';
+            $wa->sendText($sch['whatsapp'] ?: $sch['phone'],
+                "Dear {$sch['parent_name']},\n\nYour invoice for {$sch['student_name']} is now available.\n\n📋 Invoice: $invoiceNum\n💰 Amount due: £$amountDue$creditLine\n📅 Due: $dueDate\n\nPlease pay via bank transfer:\n" . getSetting('bank_name') . "\nAcc: " . getSetting('bank_account') . "\nSort: " . getSetting('bank_sort_code') . "\nRef: {$sch['student_ref']}\n\n⚠️ Please use exactly this reference so your payment is matched automatically.\n\nThank you - Talent Pool Academy",
+                $sch['parent_id']);
+        }
+        if ($sch['email']) {
+            EmailService::sendInvoiceCreated($sch['email'], $sch['parent_name'], $sch['student_name'], formatMoney($amountDue), $dueDate, $invoiceNum, $periodLabel, $sch['parent_id']);
+        }
     }
 
     // Calculate next invoice date

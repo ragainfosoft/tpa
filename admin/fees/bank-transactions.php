@@ -61,6 +61,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                    ->execute([$inv['id'], $paymentId, currentUserId(), $txId]);
 
                 logActivity('bank_tx_matched', "Matched bank transaction #{$txId} (£{$tx['amount']}) to invoice {$inv['invoice_number']}");
+
+                if (!empty($_POST['remember_payer'])) {
+                    $pattern = trim((string) ($_POST['payer_pattern'] ?? ''));
+                    if ($pattern !== '') {
+                        $db->prepare('INSERT INTO bank_payer_mappings (payer_pattern, student_id, created_by, last_used_at)
+                                      VALUES (?,?,?,NOW())
+                                      ON DUPLICATE KEY UPDATE student_id = VALUES(student_id), hit_count = hit_count + 1, last_used_at = NOW()')
+                           ->execute([$pattern, $inv['student_id'], currentUserId()]);
+                        logActivity('bank_payer_remembered', "Remembered payer pattern \"{$pattern}\" → student #{$inv['student_id']}");
+                    }
+                }
+
                 setFlash('success', 'Matched and invoice updated to ' . ucfirst($newStatus) . '.');
             } else {
                 setFlash('danger', 'Select an invoice to match against.');
@@ -70,6 +82,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                ->execute([currentUserId(), $txId]);
             logActivity('bank_tx_ignored', "Ignored bank transaction #{$txId} (£{$tx['amount']}: {$tx['description']})");
             setFlash('success', 'Transaction ignored.');
+        } elseif ($action === 'acknowledge') {
+            $db->prepare('UPDATE bank_transactions SET status = "ignored", matched_by = ?, matched_at = NOW() WHERE id = ?')
+               ->execute([currentUserId(), $txId]);
+            logActivity('bank_tx_acknowledged', "Acknowledged outgoing transaction #{$txId} (£{$tx['amount']}: {$tx['description']})");
+            setFlash('success', 'Acknowledged as expense/refund.');
         }
     }
     header('Location: bank-transactions.php'); exit;
@@ -164,12 +181,15 @@ require_once __DIR__ . '/../includes/header.php';
     </thead>
     <tbody>
       <?php foreach ($rows as $r): ?>
+        <?php $isExpense = (float) $r['amount'] < 0; ?>
         <tr>
           <td class="text-nowrap"><?= formatDate($r['dated_on']) ?></td>
-          <td class="fw-700 text-success"><?= formatMoney($r['amount']) ?></td>
+          <td class="fw-700 <?= $isExpense ? 'text-danger' : 'text-success' ?>"><?= formatMoney($r['amount']) ?></td>
           <td class="text-muted"><?= h($r['description'] ?? '') ?></td>
           <td>
-            <?php if ($filter === 'matched' && $r['matched_invoice_number']): ?>
+            <?php if ($isExpense && $filter === 'unmatched'): ?>
+              <span class="badge bg-warning text-dark">Money out — review as expense/refund</span>
+            <?php elseif ($filter === 'matched' && $r['matched_invoice_number']): ?>
               <span class="badge bg-success"><?= h($r['matched_invoice_number']) ?></span>
             <?php elseif ($r['suggested_invoice_id']): ?>
               <span class="badge bg-info text-dark"><?= h($r['suggested_invoice_number']) ?></span>
@@ -180,20 +200,35 @@ require_once __DIR__ . '/../includes/header.php';
           </td>
           <?php if ($filter === 'unmatched'): ?>
           <td class="pe-3">
-            <form method="POST" class="d-flex gap-1 align-items-center">
-              <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-              <input type="hidden" name="tx_id" value="<?= (int)$r['id'] ?>">
-              <select name="invoice_id" class="form-select form-select-sm" style="width:auto;max-width:220px;">
-                <option value="">Select invoice…</option>
-                <?php foreach ($openInvoices as $inv): ?>
-                  <option value="<?= $inv['id'] ?>" <?= $inv['id']==$r['suggested_invoice_id']?'selected':'' ?>>
-                    <?= h($inv['invoice_number']) ?> — <?= h($inv['student_name']) ?> — <?= formatMoney($inv['amount_due']) ?>
-                  </option>
-                <?php endforeach; ?>
-              </select>
-              <button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Match</button>
-              <button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" onclick="return confirm('Ignore this transaction? It won\'t be suggested again.')">Ignore</button>
-            </form>
+            <?php if ($isExpense): ?>
+              <form method="POST" class="d-flex gap-1 align-items-center">
+                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                <input type="hidden" name="tx_id" value="<?= (int)$r['id'] ?>">
+                <button type="submit" name="action" value="acknowledge" class="btn btn-sm btn-outline-dark py-0" style="font-size:.75rem;" onclick="return confirm('Acknowledge this as an expense/refund? It will move to Ignored.')">Acknowledge</button>
+              </form>
+            <?php else: ?>
+              <form method="POST" class="d-flex gap-1 align-items-center flex-wrap">
+                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                <input type="hidden" name="tx_id" value="<?= (int)$r['id'] ?>">
+                <select name="invoice_id" class="form-select form-select-sm" style="width:auto;max-width:220px;">
+                  <option value="">Select invoice…</option>
+                  <?php foreach ($openInvoices as $inv): ?>
+                    <option value="<?= $inv['id'] ?>" <?= $inv['id']==$r['suggested_invoice_id']?'selected':'' ?>>
+                      <?= h($inv['invoice_number']) ?> — <?= h($inv['student_name']) ?> — <?= formatMoney($inv['amount_due']) ?>
+                    </option>
+                  <?php endforeach; ?>
+                </select>
+                <?php if (!$r['suggested_invoice_id'] || !in_array($r['match_confidence'], ['reference','student_ref'], true)): ?>
+                  <span class="small text-muted d-flex align-items-center gap-1" title="Save this payer's description so future transfers match automatically without a reference">
+                    <input type="checkbox" name="remember_payer" value="1" id="remember-<?= (int)$r['id'] ?>" class="form-check-input mt-0">
+                    <label for="remember-<?= (int)$r['id'] ?>" class="form-check-label mb-0">Remember payer</label>
+                    <input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:140px;" placeholder="e.g. part of name" value="<?= h($r['description'] ?? '') ?>">
+                  </span>
+                <?php endif; ?>
+                <button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Match</button>
+                <button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" onclick="return confirm('Ignore this transaction? It won\'t be suggested again.')">Ignore</button>
+              </form>
+            <?php endif; ?>
           </td>
           <?php endif; ?>
         </tr>

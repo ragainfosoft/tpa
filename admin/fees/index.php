@@ -67,6 +67,18 @@ $stats = $db->query("SELECT
     COUNT(CASE WHEN status='paid' AND MONTH(i.created_at)=MONTH(NOW()) AND YEAR(i.created_at)=YEAR(NOW()) THEN 1 END) as paid_this_month
     FROM invoices i")->fetch();
 
+// Fee collection by centre, this year to date
+$centreStats = $db->query("
+    SELECT s.centre,
+           SUM(i.amount_due) AS total_due,
+           SUM(CASE WHEN i.status='paid' THEN i.amount_due ELSE 0 END) AS received
+    FROM invoices i
+    JOIN students s ON s.id = i.student_id
+    WHERE YEAR(i.created_at) = YEAR(NOW())
+    GROUP BY s.centre
+    ORDER BY total_due DESC
+")->fetchAll();
+
 // Invoice list with filters
 $fStatus = $_GET['status'] ?? '';
 $search  = trim($_GET['q'] ?? '');
@@ -185,7 +197,39 @@ $invoices = $invoices->fetchAll();
       <div><div class="stat-label">Paid This Month</div><div class="stat-value" style="font-size:1.4rem;"><?= (int)($stats['paid_this_month']??0) ?></div></div>
     </div>
   </div>
+  <div class="col-6 col-lg-3">
+    <a href="bank-transactions.php" class="text-decoration-none">
+      <div class="stat-card d-flex align-items-center gap-3">
+        <div class="stat-icon" style="background:#f3e5f5;color:#6a1b9a;"><i class="bi bi-bank2"></i></div>
+        <div><div class="stat-label">Unmatched Payments</div><div class="stat-value" style="font-size:1.4rem;"><?= $unmatchedBankTx ?></div></div>
+      </div>
+    </a>
+  </div>
 </div>
+
+<!-- Fee collection by centre -->
+<?php if (!empty($centreStats)): ?>
+<div class="stat-card mb-4">
+  <div class="fw-700 mb-3" style="font-size:.92rem;"><i class="bi bi-geo-alt me-1"></i>Fee Collection by Centre <span class="text-muted small fw-400">(this year to date)</span></div>
+  <div class="row g-3">
+    <?php foreach ($centreStats as $c): ?>
+      <?php
+        $due = (float) $c['total_due']; $received = (float) $c['received'];
+        $pct = $due > 0 ? round(($received / $due) * 100) : 0;
+      ?>
+      <div class="col-md-6">
+        <div class="d-flex justify-content-between small mb-1">
+          <span class="fw-600"><?= h($c['centre'] ?: 'Unassigned') ?></span>
+          <span class="text-muted"><?= $pct ?>% — <?= formatMoney($received) ?> of <?= formatMoney($due) ?></span>
+        </div>
+        <div class="progress" style="height:8px;border-radius:4px;">
+          <div class="progress-bar bg-success" style="width:<?= $pct ?>%;"></div>
+        </div>
+      </div>
+    <?php endforeach; ?>
+  </div>
+</div>
+<?php endif; ?>
 
 <!-- Filters -->
 <div class="stat-card mb-3">

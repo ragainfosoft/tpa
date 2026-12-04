@@ -23,7 +23,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['send_single'])) {
     $via    = $_POST['via'] ?? getSetting('reminder_fee_channel', 'both');
     $inv    = $db->prepare("SELECT i.id, i.invoice_number, i.amount_due, i.due_date, i.period_label,
         i.payment_token,
-        CONCAT(s.first_name,' ',s.last_name) as student_name,
+        CONCAT(s.first_name,' ',s.last_name) as student_name, s.student_ref,
         p.id as parent_id, p.parent_name, p.email, p.phone, p.whatsapp
         FROM invoices i JOIN students s ON s.id=i.student_id
         LEFT JOIN student_parents p ON p.student_id=s.id AND p.is_primary=1
@@ -41,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['send_single'])) {
             }
 
             $msg = renderReminderTemplate(getSetting('wa_template_fee_reminder'),
-                $inv['parent_name'], $inv['student_name'], $amount, $dueDate, $inv['invoice_number'], $inv['payment_token'], $payMsg);
+                $inv['parent_name'], $inv['student_name'], $amount, $dueDate, $inv['invoice_number'], $inv['payment_token'], $payMsg, $inv['student_ref']);
             $wa->sendText($inv['whatsapp'] ?: $inv['phone'], $msg, $inv['parent_id']); $sent++;
         }
         if (in_array($via, ['email','both']) && $inv['email']) {
@@ -68,7 +68,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['send_bulk'])) {
     $inList  = implode(',', array_map('intval', $selected));
     $invoices = $db->query("SELECT i.id, i.invoice_number, i.amount_due, i.due_date, i.period_label,
         i.payment_token,
-        CONCAT(s.first_name,' ',s.last_name) as student_name,
+        CONCAT(s.first_name,' ',s.last_name) as student_name, s.student_ref,
         p.id as parent_id, p.parent_name, p.email, p.phone, p.whatsapp
         FROM invoices i JOIN students s ON s.id=i.student_id
         LEFT JOIN student_parents p ON p.student_id=s.id AND p.is_primary=1
@@ -83,7 +83,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['send_bulk'])) {
         if (in_array($via, ['whatsapp','both']) && ($inv['whatsapp'] ?: $inv['phone'])) {
             $payMsg = $payLink ? "\n💳 Pay securely online: $payLink" : '';
             $msg = renderReminderTemplate(getSetting('wa_template_fee_reminder',''),
-                $inv['parent_name'], $inv['student_name'], $amount, $dueDate, $inv['invoice_number'], $payLink, '', $payMsg);
+                $inv['parent_name'], $inv['student_name'], $amount, $dueDate, $inv['invoice_number'], $payLink, $payMsg, $inv['student_ref']);
             $wa->sendText($inv['whatsapp'] ?: $inv['phone'], $msg, $inv['parent_id']); $sent++;
         }
         if (in_array($via, ['email','both']) && $inv['email']) {
@@ -170,9 +170,9 @@ $absenceUnnotif = count(array_filter($absences, fn($a) => !$a['notified_at']));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function renderReminderTemplate(string $tpl, string $parentName, string $childName,
-    string $amount, string $dueDate, string $invoiceNum, string $paymentToken = '', string $payMsg = ''): string {
+    string $amount, string $dueDate, string $invoiceNum, string $paymentToken = '', string $payMsg = '', string $studentRef = ''): string {
     if (!$tpl) {
-        return "Dear {$parentName},\n\nPayment reminder from Talent Pool Academy.\n\nInvoice: {$invoiceNum}\nStudent: {$childName}\nAmount Due: {$amount}\nDue: {$dueDate}{$payMsg}\n\nBACS: " . getSetting('bank_name') . " | Acc: " . getSetting('bank_account') . " | Sort: " . getSetting('bank_sort_code') . " | Ref: {$childName} {$invoiceNum}\n\nThank you.";
+        return "Dear {$parentName},\n\nPayment reminder from Talent Pool Academy.\n\nInvoice: {$invoiceNum}\nStudent: {$childName}\nAmount Due: {$amount}\nDue: {$dueDate}{$payMsg}\n\nBACS: " . getSetting('bank_name') . " | Acc: " . getSetting('bank_account') . " | Sort: " . getSetting('bank_sort_code') . " | Ref: " . ($studentRef ?: "{$childName} {$invoiceNum}") . "\n\n⚠️ Please use exactly this reference so your payment is matched automatically.\n\nThank you.";
     }
     $paymentUrl = $paymentToken ? PaymentService::getPublicPaymentUrl($paymentToken) : '';
     $msg = str_replace(

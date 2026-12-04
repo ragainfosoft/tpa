@@ -1,7 +1,10 @@
-#!/usr/bin/env php
 <?php
 // =====================================================
 // TPA IMS — Cron Job: FreeAgent Bank Feed Sync
+// No shebang line here (unlike other admin/cron/*.php) — this one is also
+// triggered over HTTP via the Sync Now / Deep Check buttons, and a leading
+// "#!/usr/bin/env php" line is only swallowed by the CLI SAPI; served over
+// HTTP it prints as literal text before anything else runs.
 // Schedule:
 //   */15 * * * *  /usr/bin/php /path/to/tpaAG/admin/cron/sync-freeagent-transactions.php
 //   0 3   * * *   /usr/bin/php /path/to/tpaAG/admin/cron/sync-freeagent-transactions.php --deep
@@ -17,18 +20,36 @@
 // or Settings → FreeAgent ("Sync Now" / "Run Deep Check") — hence the
 // web-vs-CLI auth split below, matching admin/cron/process-recurring.php.
 //
-// Pulls bank_transactions from FreeAgent for the configured bank account,
-// stages every money-in transaction in `bank_transactions`, and
-// auto-reconciles the ones matched with high confidence:
+// Pulls bank_transactions from FreeAgent for the configured bank account and
+// stages every transaction in `bank_transactions`. Money-in transactions go
+// through the matching engine below, in priority order:
 //
-//   - the invoice number appears in the transaction description, or
-//   - exactly one open invoice's remaining balance equals the transaction
-//     amount AND that student's name appears in the description
-//     (parents are told to use the student's name as the bank reference —
-//     see the "Ref:" line in admin/cron/auto-invoices.php)
+//   1. A payer pattern staff previously confirmed (bank_payer_mappings)
+//   2. The invoice number appears in the description — ties to that exact
+//      invoice regardless of whose it is
+//   3. The student's own student_ref appears in the description — this is
+//      what parents are told to use as the bank reference (see auto-invoices.php
+//      and reminders/index.php), stable across every payment they ever make
+//   4. A parent's name appears in the description and uniquely identifies
+//      one student (siblings make this ambiguous — surfaced for staff to
+//      pick, not auto-applied)
+//   5. The student's own name + an exact amount match, uniquely
+//   6. Exactly one open invoice shares the transaction's amount with no
+//      other signal — surfaced as a weak suggestion, never auto-applied
 //
-// Anything else is staged with a suggested_invoice_id (if any) for staff
-// to confirm on Fees → Bank Transactions.
+// Once a student/invoice is identified with enough confidence to act (1-3),
+// the amount is applied to that student's oldest open invoice (or the exact
+// invoice a reference pinpointed): a short amount records a partial payment,
+// an exact amount reconciles it, and any excess is banked as an advance on
+// students.credit_balance rather than guessed onto a second invoice — drawn
+// down automatically next time admin/cron/auto-invoices.php bills them.
+//
+// Negative transactions (money out) are staged too, for staff to review as
+// a refund or expense, but never go through invoice matching.
+//
+// Anything staff confirm manually that didn't carry a reference is offered
+// back as a "remember this payer" checkbox on Fees → Bank Transactions,
+// which writes to bank_payer_mappings for tier 1 above.
 // =====================================================
 
 require_once dirname(__DIR__) . '/includes/config.php';
@@ -86,14 +107,48 @@ if ($deep) {
 }
 echo "  Fetched " . count($transactions) . " transaction(s) from FreeAgent\n";
 
-$openInvoices = $db->query("
-    SELECT i.id, i.invoice_number, i.amount_due,
-           COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id = i.id AND p.reconciled = 1), 0) AS paid,
-           CONCAT(s.first_name,' ',s.last_name) AS student_name, s.first_name, s.last_name
+$openInvoiceRows = $db->query("
+    SELECT i.id, i.invoice_number, i.due_date,
+           (i.amount_due - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id = i.id AND p.reconciled = 1), 0)) AS remaining,
+           s.id AS student_id, s.student_ref, s.first_name, s.last_name,
+           CONCAT(s.first_name,' ',s.last_name) AS student_name
     FROM invoices i
     JOIN students s ON s.id = i.student_id
     WHERE i.status IN ('unpaid','overdue','partial')
+    ORDER BY i.due_date ASC
 ")->fetchAll();
+
+// Group into per-student records — "primary" is the oldest-due open invoice,
+// used whenever a match identifies the student but not a specific invoice.
+$students = [];
+foreach ($openInvoiceRows as $row) {
+    $sid = $row['student_id'];
+    if (!isset($students[$sid])) {
+        $students[$sid] = [
+            'student_id'    => $sid,
+            'student_ref'   => $row['student_ref'],
+            'first_name'    => $row['first_name'],
+            'last_name'     => $row['last_name'],
+            'student_name'  => $row['student_name'],
+            'open_invoices' => [],
+        ];
+    }
+    $students[$sid]['open_invoices'][] = ['id' => $row['id'], 'invoice_number' => $row['invoice_number'], 'remaining' => (float) $row['remaining']];
+}
+
+$parentRows = $db->query("
+    SELECT sp.parent_name, sp.student_id
+    FROM student_parents sp
+    JOIN students s ON s.id = sp.student_id AND s.status = 'active'
+")->fetchAll();
+$parentNameToStudents = [];
+foreach ($parentRows as $p) {
+    $key = mb_strtolower(trim($p['parent_name']));
+    if ($key === '') continue;
+    $parentNameToStudents[$key][] = (int) $p['student_id'];
+}
+
+$payerMappings = $db->query('SELECT payer_pattern, student_id FROM bank_payer_mappings')->fetchAll();
 
 $staged = 0; $autoMatched = 0; $suggested = 0;
 
@@ -106,13 +161,25 @@ $exists = $db->prepare('SELECT id FROM bank_transactions WHERE freeagent_url = ?
 
 foreach ($transactions as $tx) {
     $amount = (float) ($tx['amount'] ?? 0);
-    if ($amount <= 0) continue; // money out — not a parent payment
-
     $exists->execute([$tx['url']]);
     $alreadyKnown = (bool) $exists->fetchColumn();
-
     $description = $tx['description'] ?? '';
-    $match = $alreadyKnown ? null : findInvoiceMatch($description, $amount, $openInvoices);
+
+    if ($amount <= 0) {
+        // Money out — stage for review as a possible expense/refund, never auto-matched.
+        if (!$alreadyKnown) {
+            $insert->execute([
+                $tx['url'], $tx['bank_account'] ?? $bankAccountUrl, $tx['transaction_id'] ?? null,
+                $tx['dated_on'] ?? date('Y-m-d'), $amount, $description,
+                (float) ($tx['unexplained_amount'] ?? 0), 'unmatched', null, null, null, null, null,
+                json_encode($tx),
+            ]);
+            $staged++;
+        }
+        continue;
+    }
+
+    $match = $alreadyKnown ? null : findMatch($description, $amount, $students, $parentNameToStudents, $payerMappings);
 
     $insert->execute([
         $tx['url'],
@@ -125,7 +192,7 @@ foreach ($transactions as $tx) {
         ($match && $match['auto']) ? 'matched' : 'unmatched',
         $match['invoice']['id'] ?? null,
         $match['confidence'] ?? null,
-        ($match && $match['auto']) ? $match['invoice']['id'] : null,
+        ($match && $match['auto']) ? ($match['invoice']['id'] ?? null) : null,
         null, // matched_payment_id filled in below once the payment row exists
         ($match && $match['auto']) ? date('Y-m-d H:i:s') : null,
         json_encode($tx),
@@ -133,13 +200,24 @@ foreach ($transactions as $tx) {
     $staged++;
 
     if ($match && $match['auto']) {
-        $paymentId = recordAutoMatchedPayment($db, $match['invoice'], $amount, $tx);
-        $db->prepare('UPDATE bank_transactions SET matched_payment_id = ? WHERE freeagent_url = ?')
-           ->execute([$paymentId, $tx['url']]);
-        // Remove the invoice from further matching this run and reflect its new balance
-        $openInvoices = array_values(array_filter($openInvoices, fn($i) => $i['id'] !== $match['invoice']['id']));
+        $paymentId = applyMatchedPayment($db, $match, $amount, $tx);
+        if ($paymentId) {
+            $db->prepare('UPDATE bank_transactions SET matched_payment_id = ? WHERE freeagent_url = ?')
+               ->execute([$paymentId, $tx['url']]);
+        }
+        // Reflect the updated balance for the rest of this run.
+        if (isset($match['invoice'])) {
+            $sid = $match['invoice']['student_id'];
+            foreach ($students[$sid]['open_invoices'] as &$oi) {
+                if ($oi['id'] === $match['invoice']['id']) {
+                    $oi['remaining'] = max(0, $oi['remaining'] - $amount);
+                }
+            }
+            unset($oi);
+            $students[$sid]['open_invoices'] = array_values(array_filter($students[$sid]['open_invoices'], fn($i) => $i['remaining'] > 0.005));
+        }
         $autoMatched++;
-        echo "  Auto-matched £" . number_format($amount,2) . " ({$match['confidence']}) -> invoice {$match['invoice']['invoice_number']}\n";
+        echo "  Auto-matched £" . number_format($amount,2) . " ({$match['confidence']})" . (isset($match['invoice']) ? " -> invoice {$match['invoice']['invoice_number']}" : " -> credit (no open invoice)") . "\n";
     } elseif ($match) {
         $suggested++;
         echo "  Suggested (needs confirmation) £" . number_format($amount,2) . " -> invoice {$match['invoice']['invoice_number']}\n";
@@ -154,64 +232,145 @@ echo "[" . date('Y-m-d H:i:s') . "] Done. Staged $staged, auto-matched $autoMatc
 // ── Helpers ──────────────────────────────────────────
 
 /**
- * @param array[] $openInvoices rows with id, invoice_number, amount_due, paid, student_name, first_name, last_name
- * @return array{invoice:array,confidence:string,auto:bool}|null
+ * @param array $students   student_id => ['student_id','student_ref','first_name','last_name','student_name','open_invoices'=>[['id','invoice_number','remaining'],...]]
+ * @param array $parentNameToStudents lowercase parent name => [student_id, ...]
+ * @param array $payerMappings [['payer_pattern'=>..., 'student_id'=>...], ...]
+ * @return array{invoice?:array,confidence:string,auto:bool}|null  'invoice' (when present) is ['id','invoice_number','remaining','student_id']
  */
-function findInvoiceMatch(string $description, float $amount, array $openInvoices): ?array {
+function findMatch(string $description, float $amount, array $students, array $parentNameToStudents, array $payerMappings): ?array {
     $desc = mb_strtolower($description);
 
-    // 1) Invoice number literally present in the description — unambiguous.
-    foreach ($openInvoices as $inv) {
-        if ($inv['invoice_number'] !== '' && stripos($desc, mb_strtolower($inv['invoice_number'])) !== false) {
-            return ['invoice' => $inv, 'confidence' => 'reference', 'auto' => true];
+    // Tier 1: a payer pattern staff previously confirmed on an earlier transaction.
+    foreach ($payerMappings as $m) {
+        $pattern = mb_strtolower(trim($m['payer_pattern']));
+        $sid = (int) $m['student_id'];
+        if ($pattern !== '' && stripos($desc, $pattern) !== false && isset($students[$sid])) {
+            return matchAgainstStudent($students[$sid], $amount, 'learned');
         }
     }
 
-    // 2) Exact remaining-balance match + the student's name appears in the description.
-    //    This is what parents are actually told to use as the bank reference.
-    $amountMatches = array_values(array_filter($openInvoices, function ($inv) use ($amount) {
-        return abs(((float)$inv['amount_due'] - (float)$inv['paid']) - $amount) < 0.005;
-    }));
-
-    $nameMatches = array_filter($amountMatches, function ($inv) use ($desc) {
-        $last  = mb_strtolower(trim($inv['last_name']));
-        $first = mb_strtolower(trim($inv['first_name']));
-        return ($last !== '' && stripos($desc, $last) !== false)
-            || ($first !== '' && stripos($desc, $first) !== false);
-    });
-
-    if (count($nameMatches) === 1) {
-        return ['invoice' => reset($nameMatches), 'confidence' => 'amount_name', 'auto' => true];
+    // Tier 2: the invoice number literally present — pinpoints one exact invoice,
+    // regardless of which student's oldest invoice that happens to be.
+    foreach ($students as $student) {
+        foreach ($student['open_invoices'] as $inv) {
+            if ($inv['invoice_number'] !== '' && stripos($desc, mb_strtolower($inv['invoice_number'])) !== false) {
+                return ['invoice' => $inv + ['student_id' => $student['student_id']], 'confidence' => 'reference', 'auto' => true];
+            }
+        }
     }
 
-    // 3) Exactly one open invoice shares this amount, but no name confirms it — surface, don't act.
+    // Tier 3: the student's own permanent reference — what parents are told to
+    // use as the bank reference on every payment (see auto-invoices.php).
+    foreach ($students as $student) {
+        if ($student['student_ref'] !== '' && stripos($desc, mb_strtolower($student['student_ref'])) !== false) {
+            return matchAgainstStudent($student, $amount, 'student_ref');
+        }
+    }
+
+    // Tier 4: a parent's name, uniquely identifying one student. A parent
+    // with more than one child enrolled makes this ambiguous — surfaced with
+    // one of their children as a starting suggestion, never auto-applied.
+    foreach ($parentNameToStudents as $name => $studentIds) {
+        if (stripos($desc, $name) === false) continue;
+        $uniqueIds = array_values(array_unique($studentIds));
+        if (count($uniqueIds) > 1) {
+            foreach ($uniqueIds as $sid) {
+                if (!empty($students[$sid]['open_invoices'])) {
+                    return ['invoice' => $students[$sid]['open_invoices'][0] + ['student_id' => $sid], 'confidence' => 'parent_multiple_children', 'auto' => false];
+                }
+            }
+            continue;
+        }
+        $sid = reset($uniqueIds);
+        if (isset($students[$sid])) {
+            $result = matchAgainstStudent($students[$sid], $amount, 'parent_name', true);
+            if ($result) return $result;
+        }
+    }
+
+    // Tier 5: the student's own name + an exact amount match, uniquely.
+    // Weaker identity signal than 1-3, so no partial/excess handling here.
+    $amountMatches = [];
+    foreach ($students as $student) {
+        $last  = mb_strtolower(trim($student['last_name']));
+        $first = mb_strtolower(trim($student['first_name']));
+        if (!(($last !== '' && stripos($desc, $last) !== false) || ($first !== '' && stripos($desc, $first) !== false))) continue;
+        foreach ($student['open_invoices'] as $inv) {
+            if (abs($inv['remaining'] - $amount) < 0.005) {
+                $amountMatches[] = $inv + ['student_id' => $student['student_id']];
+            }
+        }
+    }
     if (count($amountMatches) === 1) {
-        return ['invoice' => reset($amountMatches), 'confidence' => 'amount_only', 'auto' => false];
+        return ['invoice' => $amountMatches[0], 'confidence' => 'amount_name', 'auto' => true];
+    }
+
+    // Tier 6: exactly one open invoice anywhere shares this amount, no other
+    // signal at all. Surfaced as a weak suggestion, never auto-applied —
+    // more than one invoice sharing the amount means manual verification.
+    $allAmountMatches = [];
+    foreach ($students as $student) {
+        foreach ($student['open_invoices'] as $inv) {
+            if (abs($inv['remaining'] - $amount) < 0.005) {
+                $allAmountMatches[] = $inv + ['student_id' => $student['student_id']];
+            }
+        }
+    }
+    if (count($allAmountMatches) === 1) {
+        return ['invoice' => $allAmountMatches[0], 'confidence' => 'amount_only', 'auto' => false];
     }
 
     return null;
 }
 
-function recordAutoMatchedPayment(PDO $db, array $invoice, float $amount, array $tx): int {
-    $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, reconciled)
-                  SELECT i.id, i.student_id, ?, ?, "bacs", ?, "succeeded", ?, 1
-                  FROM invoices i WHERE i.id = ?')
-       ->execute([
-           $amount,
-           $tx['dated_on'] ?? date('Y-m-d'),
-           $tx['transaction_id'] ?? null,
-           'Auto-matched via FreeAgent bank feed: ' . ($tx['description'] ?? ''),
-           $invoice['id'],
-       ]);
-    $paymentId = (int) $db->lastInsertId();
+/**
+ * A student has been identified with confidence — apply the amount to their
+ * oldest open invoice. Returns null (no usable match) if they have none,
+ * rather than silently banking the whole amount as credit with nothing to
+ * anchor it to.
+ */
+function matchAgainstStudent(array $student, float $amount, string $confidence, bool $exactAmountOnly = false): ?array {
+    if (empty($student['open_invoices'])) return null;
+    $primary = $student['open_invoices'][0]; // oldest due date first
+    if ($exactAmountOnly && abs($primary['remaining'] - $amount) >= 0.005) return null;
+    return ['invoice' => $primary + ['student_id' => $student['student_id']], 'confidence' => $confidence, 'auto' => true];
+}
 
-    $paidStmt = $db->prepare('SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id = ? AND reconciled = 1');
-    $paidStmt->execute([$invoice['id']]);
-    $totalPaid = (float) $paidStmt->fetchColumn();
+/**
+ * Records the payment against the matched invoice. A short amount is a
+ * partial payment; an exact amount reconciles the invoice; any excess is
+ * banked on students.credit_balance rather than guessed onto another
+ * invoice, and drawn down automatically next time auto-invoices.php runs.
+ */
+function applyMatchedPayment(PDO $db, array $match, float $amount, array $tx): ?int {
+    if (!isset($match['invoice'])) return null;
+    $invoice   = $match['invoice'];
+    $remaining = (float) $invoice['remaining'];
+    $payAmount = min($remaining, $amount);
+    $credit    = round($amount - $payAmount, 2);
 
-    $newStatus = $totalPaid >= (float) $invoice['amount_due'] ? 'paid' : 'partial';
-    $db->prepare('UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $invoice['id']]);
+    $paymentId = null;
+    if ($payAmount > 0.005) {
+        $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, reconciled)
+                      VALUES (?,?,?,?,"bacs",?,"succeeded",?,1)')
+           ->execute([
+               $invoice['id'], $invoice['student_id'], $payAmount,
+               $tx['dated_on'] ?? date('Y-m-d'),
+               $tx['transaction_id'] ?? null,
+               'Auto-matched via FreeAgent bank feed (' . $match['confidence'] . '): ' . ($tx['description'] ?? ''),
+           ]);
+        $paymentId = (int) $db->lastInsertId();
 
-    logActivity('freeagent_auto_matched', "FreeAgent bank feed auto-matched £" . number_format($amount,2) . " to invoice {$invoice['invoice_number']}");
+        $newStatus = $payAmount >= $remaining - 0.005 ? 'paid' : 'partial';
+        $db->prepare('UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $invoice['id']]);
+    }
+
+    if ($credit > 0.005) {
+        $db->prepare('UPDATE students SET credit_balance = credit_balance + ? WHERE id = ?')->execute([$credit, $invoice['student_id']]);
+        logActivity('freeagent_advance_credit', "FreeAgent bank feed banked £" . number_format($credit,2) . " advance credit for student #{$invoice['student_id']} (overpaid invoice {$invoice['invoice_number']})");
+        echo "    + £" . number_format($credit,2) . " banked as advance credit\n";
+    }
+
+    logActivity('freeagent_auto_matched', "FreeAgent bank feed auto-matched £" . number_format($payAmount,2) . " ({$match['confidence']}) to invoice {$invoice['invoice_number']}");
     return $paymentId;
 }
