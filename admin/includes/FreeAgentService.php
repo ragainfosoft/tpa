@@ -120,10 +120,12 @@ class FreeAgentService {
     /**
      * Generic authenticated GET against the FreeAgent API.
      * Retries once after a forced refresh if the first call comes back 401.
+     * Returns ['ok'=>bool, 'http_code'=>int, 'data'=>array|null, 'error'=>string|null]
+     * so callers can tell "API call failed" apart from "API call succeeded, zero results".
      */
-    private static function get(string $path, array $query = [], bool $isRetry = false): ?array {
+    private static function getRaw(string $path, array $query = [], bool $isRetry = false): array {
         $token = self::getAccessToken();
-        if (!$token) return null;
+        if (!$token) return ['ok' => false, 'http_code' => 0, 'data' => null, 'error' => 'Not connected — no valid access token.'];
 
         $url = (strpos($path, 'http') === 0 ? $path : self::apiBase() . $path);
         if ($query) $url .= (strpos($url, '?') === false ? '?' : '&') . http_build_query($query);
@@ -137,25 +139,52 @@ class FreeAgentService {
             ],
             CURLOPT_TIMEOUT => 20,
         ]);
-        $raw  = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $raw      = curl_exec($ch);
+        $code     = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr  = curl_error($ch);
         curl_close($ch);
 
         if ($code === 401 && !$isRetry && self::refreshAccessToken()) {
-            return self::get($path, $query, true);
+            return self::getRaw($path, $query, true);
         }
-        if ($raw === false || $code >= 300) {
-            error_log("FreeAgent API error (HTTP $code) on $path: " . $raw);
-            return null;
+        if ($raw === false) {
+            return ['ok' => false, 'http_code' => $code, 'data' => null, 'error' => 'cURL: ' . $curlErr];
         }
         $data = json_decode($raw, true);
-        return is_array($data) ? $data : null;
+        if ($code >= 300 || !is_array($data)) {
+            $msg = is_array($data) ? ($data['error'] ?? $data['message'] ?? json_encode($data)) : substr($raw, 0, 300);
+            error_log("FreeAgent API error (HTTP $code) on $path: " . $raw);
+            return ['ok' => false, 'http_code' => $code, 'data' => null, 'error' => "HTTP $code: $msg"];
+        }
+        return ['ok' => true, 'http_code' => $code, 'data' => $data, 'error' => null];
+    }
+
+    /** Thin wrapper over getRaw() for callers that only need the payload (or null on failure). */
+    private static function get(string $path, array $query = []): ?array {
+        $resp = self::getRaw($path, $query);
+        return $resp['ok'] ? $resp['data'] : null;
     }
 
     /** @return array[] each with url, name, bank_name, current_balance, ... */
     public static function listBankAccounts(): array {
         $data = self::get('/bank_accounts');
         return $data['bank_accounts'] ?? [];
+    }
+
+    /**
+     * Same call as listBankAccounts() but with full diagnostics, for the
+     * Settings screen's "List bank accounts" button — so a real API error
+     * (wrong scope, expired token, sandbox/production mismatch, ...) is
+     * visible instead of looking identical to "this company has none".
+     * @return array{ok:bool, accounts:array, error:?string}
+     */
+    public static function testListBankAccounts(): array {
+        $resp = self::getRaw('/bank_accounts');
+        return [
+            'ok'       => $resp['ok'],
+            'accounts' => $resp['data']['bank_accounts'] ?? [],
+            'error'    => $resp['error'],
+        ];
     }
 
     /**

@@ -302,9 +302,9 @@ function sval(array $cfg, string $key): string { return htmlspecialchars($cfg[$k
     <?php
       require_once __DIR__ . '/../includes/FreeAgentService.php';
       $faConnected = FreeAgentService::isConnected();
-      $faAccounts  = null;
+      $faTest = null;
       if (isset($_GET['test']) && $faConnected) {
-          $faAccounts = FreeAgentService::listBankAccounts();
+          $faTest = FreeAgentService::testListBankAccounts();
       }
     ?>
     <h6 class="fw-700 mb-4 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">FreeAgent Bank Feed (parents paying by direct bank transfer)</h6>
@@ -348,15 +348,17 @@ function sval(array $cfg, string $key): string { return htmlspecialchars($cfg[$k
       <?php endif; ?>
     </div>
 
-    <?php if ($faAccounts !== null): ?>
-      <?php if (!$faAccounts): ?>
-        <div class="alert alert-warning small mb-3">No bank accounts found on this FreeAgent company, or the connection has expired — try reconnecting.</div>
+    <?php if ($faTest !== null): ?>
+      <?php if (!$faTest['ok']): ?>
+        <div class="alert alert-danger small mb-3"><strong>FreeAgent API error:</strong> <?= h($faTest['error']) ?></div>
+      <?php elseif (!$faTest['accounts']): ?>
+        <div class="alert alert-warning small mb-3">Connected successfully, but FreeAgent returned zero bank accounts for this company. Add/connect a bank account in FreeAgent itself (Banking tab) first — this reads accounts that already exist there, it doesn't create one.</div>
       <?php else: ?>
         <div class="mb-3">
           <label class="form-label fw-600 small">Bank account to sync</label>
           <select name="settings[freeagent_bank_account_url]" class="form-select">
             <option value="">— Select —</option>
-            <?php foreach ($faAccounts as $acc): ?>
+            <?php foreach ($faTest['accounts'] as $acc): ?>
               <option value="<?= h($acc['url']) ?>" <?= ($cfg['freeagent_bank_account_url']??'')===$acc['url']?'selected':'' ?>>
                 <?= h($acc['name'] ?? $acc['bank_name'] ?? $acc['url']) ?><?= isset($acc['current_balance']) ? ' — £'.number_format((float)$acc['current_balance'],2) : '' ?>
               </option>
