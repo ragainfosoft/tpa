@@ -51,6 +51,13 @@ $pendingBacs = $db->query("
     ORDER BY p.created_at ASC
 ")->fetchAll();
 
+// Unmatched FreeAgent bank feed transactions (table only exists once migrations/005 is applied)
+try {
+    $unmatchedBankTx = (int) $db->query("SELECT COUNT(*) FROM bank_transactions WHERE status='unmatched'")->fetchColumn();
+} catch (Throwable $e) {
+    $unmatchedBankTx = 0;
+}
+
 // Summary stats
 $stats = $db->query("SELECT
     SUM(CASE WHEN status='paid' AND YEAR(i.created_at)=YEAR(NOW()) THEN amount_due ELSE 0 END) as collected_year,
@@ -86,6 +93,10 @@ $invoices = $invoices->fetchAll();
   <h1><i class="bi bi-receipt me-2" style="color:var(--gold);"></i>Fees &amp; Invoices</h1>
   <div class="d-flex gap-2">
     <a href="create-invoice.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
+    <a href="bank-transactions.php" class="btn btn-sm btn-outline-success position-relative">
+      <i class="bi bi-bank me-1"></i>Bank Transactions
+      <?php if ($unmatchedBankTx > 0): ?><span class="badge bg-warning text-dark ms-1"><?= $unmatchedBankTx ?></span><?php endif; ?>
+    </a>
     <a href="structures.php" class="btn btn-sm btn-outline-primary"><i class="bi bi-layers me-1"></i>Fee Structures</a>
     <a href="../cron/process-recurring.php" class="btn btn-sm btn-outline-info" onclick="return confirm('Run automated invoice generation for all active plans?')"><i class="bi bi-gear-wide-connected me-1"></i>Run Auto-Gen</a>
   </div>

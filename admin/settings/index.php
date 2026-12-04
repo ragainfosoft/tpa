@@ -42,7 +42,7 @@ function sval(array $cfg, string $key): string { return htmlspecialchars($cfg[$k
 
 <!-- Tab nav -->
 <ul class="nav nav-tabs mb-4">
-  <?php foreach (['general'=>'General','smtp'=>'Email (SMTP)','whatsapp'=>'WhatsApp','facebook'=>'Facebook Leads','payment'=>'Payments','reminders'=>'🔔 Reminders','users'=>'Users'] as $t=>$label): ?>
+  <?php foreach (['general'=>'General','smtp'=>'Email (SMTP)','whatsapp'=>'WhatsApp','facebook'=>'Facebook Leads','payment'=>'Payments','freeagent'=>'FreeAgent','reminders'=>'🔔 Reminders','users'=>'Users'] as $t=>$label): ?>
     <li class="nav-item"><a class="nav-link <?= $tab===$t?'active':'' ?>" href="?tab=<?= $t ?>"><?= $label ?></a></li>
   <?php endforeach; ?>
 </ul>
@@ -296,6 +296,81 @@ function sval(array $cfg, string $key): string { return htmlspecialchars($cfg[$k
           </div>
         </div>
       </div>
+    </div>
+
+  <?php elseif ($tab === 'freeagent'): ?>
+    <?php
+      require_once __DIR__ . '/../includes/FreeAgentService.php';
+      $faConnected = FreeAgentService::isConnected();
+      $faAccounts  = null;
+      if (isset($_GET['test']) && $faConnected) {
+          $faAccounts = FreeAgentService::listBankAccounts();
+      }
+    ?>
+    <h6 class="fw-700 mb-4 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">FreeAgent Bank Feed (parents paying by direct bank transfer)</h6>
+    <div class="alert alert-info small">
+      <strong>Setup:</strong>
+      1) Register an OAuth app at <a href="https://dev.freeagent.com" target="_blank">dev.freeagent.com</a> &rarr;
+      2) Set its callback URL to the one shown below &rarr;
+      3) Paste the Client ID and Client Secret below and save &rarr;
+      4) Click <em>Connect to FreeAgent</em> and approve access &rarr;
+      5) Pick the bank account to sync from the list that appears.
+    </div>
+    <div class="alert alert-secondary small">
+      <strong>OAuth callback URL:</strong> <code><?= h(rtrim(SITE_URL,'/')) ?>/integrations/freeagent-callback.php</code>
+    </div>
+
+    <div class="row g-3 mb-3">
+      <?php foreach (['freeagent_client_id'=>'Client ID','freeagent_client_secret'=>'Client Secret'] as $k=>$l): ?>
+      <div class="col-sm-6">
+        <label class="form-label fw-600 small"><?= $l ?></label>
+        <input type="<?= $k==='freeagent_client_secret'?'password':'text' ?>" name="settings[<?= $k ?>]" class="form-control" value="<?= sval($cfg,$k) ?>" autocomplete="off">
+      </div>
+      <?php endforeach; ?>
+      <div class="col-sm-6">
+        <label class="form-label fw-600 small">Environment</label>
+        <select name="settings[freeagent_environment]" class="form-select">
+          <option value="production" <?= ($cfg['freeagent_environment']??'production')==='production'?'selected':'' ?>>Production</option>
+          <option value="sandbox" <?= ($cfg['freeagent_environment']??'')==='sandbox'?'selected':'' ?>>Sandbox (testing)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="d-flex align-items-center gap-2 mb-3">
+      <?php if ($faConnected): ?>
+        <span class="badge bg-success">✅ Connected</span>
+      <?php else: ?>
+        <span class="badge bg-secondary">Not connected</span>
+      <?php endif; ?>
+      <a href="../integrations/freeagent-connect.php" class="btn btn-sm btn-dark"><i class="bi bi-plug me-1"></i><?= $faConnected?'Reconnect':'Connect to FreeAgent' ?></a>
+      <?php if ($faConnected): ?>
+        <a href="?tab=freeagent&test=1" class="btn btn-sm btn-outline-dark">List bank accounts</a>
+      <?php endif; ?>
+    </div>
+
+    <?php if ($faAccounts !== null): ?>
+      <?php if (!$faAccounts): ?>
+        <div class="alert alert-warning small mb-3">No bank accounts found on this FreeAgent company, or the connection has expired — try reconnecting.</div>
+      <?php else: ?>
+        <div class="mb-3">
+          <label class="form-label fw-600 small">Bank account to sync</label>
+          <select name="settings[freeagent_bank_account_url]" class="form-select">
+            <option value="">— Select —</option>
+            <?php foreach ($faAccounts as $acc): ?>
+              <option value="<?= h($acc['url']) ?>" <?= ($cfg['freeagent_bank_account_url']??'')===$acc['url']?'selected':'' ?>>
+                <?= h($acc['name'] ?? $acc['bank_name'] ?? $acc['url']) ?><?= isset($acc['current_balance']) ? ' — £'.number_format((float)$acc['current_balance'],2) : '' ?>
+              </option>
+            <?php endforeach; ?>
+          </select>
+          <div class="form-text small">Save settings after picking an account.</div>
+        </div>
+      <?php endif; ?>
+    <?php endif; ?>
+
+    <div class="alert alert-secondary small mb-0">
+      <strong>Last synced:</strong> <?= $cfg['freeagent_last_synced_at'] ?? '' ? formatDateTime($cfg['freeagent_last_synced_at']) : 'never yet' ?><br>
+      Transactions are reviewed and confirmed on <a href="../fees/bank-transactions.php">Fees → Bank Transactions</a>.
+      Sync runs via cron — add to crontab: <code class="small">*/15 * * * * /usr/bin/php <?= realpath(__DIR__ . '/../cron/sync-freeagent-transactions.php') ?></code>
     </div>
 
   <?php elseif ($tab === 'reminders'): ?>

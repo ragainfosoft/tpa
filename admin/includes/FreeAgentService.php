@@ -1,0 +1,182 @@
+<?php
+// =====================================================
+// TPA IMS — FreeAgent Bank Feed Service
+// https://dev.freeagent.com
+//
+// Parents pay by direct bank transfer. FreeAgent reads the real bank
+// feed, so this service pulls bank_transactions via OAuth2 instead of
+// relying on parents self-reporting a BACS payment.
+// =====================================================
+
+require_once __DIR__ . '/functions.php';
+
+class FreeAgentService {
+
+    /** @return string e.g. https://api.freeagent.com/v2 or the sandbox host */
+    private static function apiBase(): string {
+        return getSetting('freeagent_environment') === 'sandbox'
+            ? 'https://api.sandbox.freeagent.com/v2'
+            : 'https://api.freeagent.com/v2';
+    }
+
+    public static function isConnected(): bool {
+        return getSetting('freeagent_access_token') !== '' && getSetting('freeagent_refresh_token') !== '';
+    }
+
+    public static function isConfigured(): bool {
+        return getSetting('freeagent_client_id') !== '' && getSetting('freeagent_client_secret') !== '';
+    }
+
+    /**
+     * Step 1 of OAuth: send the admin's browser here to approve the app.
+     */
+    public static function getAuthorizeUrl(string $redirectUri, string $state): string {
+        $params = [
+            'client_id'     => getSetting('freeagent_client_id'),
+            'response_type' => 'code',
+            'redirect_uri'  => $redirectUri,
+            'state'         => $state,
+        ];
+        return self::apiBase() . '/approve_app?' . http_build_query($params);
+    }
+
+    /**
+     * Step 2: exchange the ?code=... FreeAgent redirected back with for tokens.
+     */
+    public static function exchangeCode(string $code, string $redirectUri): bool {
+        $resp = self::tokenRequest([
+            'grant_type'   => 'authorization_code',
+            'code'         => $code,
+            'redirect_uri' => $redirectUri,
+        ]);
+        if (!$resp || empty($resp['access_token'])) return false;
+        self::persistTokens($resp);
+        return true;
+    }
+
+    private static function refreshAccessToken(): bool {
+        $refreshToken = getSetting('freeagent_refresh_token');
+        if ($refreshToken === '') return false;
+
+        $resp = self::tokenRequest([
+            'grant_type'    => 'refresh_token',
+            'refresh_token' => $refreshToken,
+        ]);
+        if (!$resp || empty($resp['access_token'])) return false;
+        self::persistTokens($resp);
+        return true;
+    }
+
+    private static function tokenRequest(array $params): ?array {
+        $ch = curl_init(self::apiBase() . '/token_endpoint');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => http_build_query($params),
+            CURLOPT_USERPWD        => getSetting('freeagent_client_id') . ':' . getSetting('freeagent_client_secret'),
+            CURLOPT_HTTPHEADER     => ['Content-Type: application/x-www-form-urlencoded'],
+            CURLOPT_TIMEOUT        => 15,
+        ]);
+        $raw  = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($raw === false || $code >= 300) {
+            error_log("FreeAgent token request failed (HTTP $code): " . ($raw ?: curl_error($ch)));
+            return null;
+        }
+        $data = json_decode($raw, true);
+        return is_array($data) ? $data : null;
+    }
+
+    private static function persistTokens(array $tok): void {
+        $db = getDB();
+        $stmt = $db->prepare('UPDATE settings SET value = ? WHERE `key` = ?');
+        $stmt->execute([$tok['access_token'], 'freeagent_access_token']);
+        if (!empty($tok['refresh_token'])) {
+            $stmt->execute([$tok['refresh_token'], 'freeagent_refresh_token']);
+        }
+        $expiresAt = time() + (int)($tok['expires_in'] ?? 3600) - 60; // 60s safety margin
+        $stmt->execute([$expiresAt, 'freeagent_token_expires_at']);
+    }
+
+    /**
+     * Returns a valid bearer token, refreshing first if it's expired or about to be.
+     */
+    private static function getAccessToken(): ?string {
+        $expiresAt = (int) getSetting('freeagent_token_expires_at');
+        if ($expiresAt > 0 && time() >= $expiresAt) {
+            if (!self::refreshAccessToken()) return null;
+        }
+        $token = getSetting('freeagent_access_token');
+        return $token !== '' ? $token : null;
+    }
+
+    /**
+     * Generic authenticated GET against the FreeAgent API.
+     * Retries once after a forced refresh if the first call comes back 401.
+     */
+    private static function get(string $path, array $query = [], bool $isRetry = false): ?array {
+        $token = self::getAccessToken();
+        if (!$token) return null;
+
+        $url = (strpos($path, 'http') === 0 ? $path : self::apiBase() . $path);
+        if ($query) $url .= (strpos($url, '?') === false ? '?' : '&') . http_build_query($query);
+
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => [
+                'Authorization: Bearer ' . $token,
+                'Accept: application/json',
+            ],
+            CURLOPT_TIMEOUT => 20,
+        ]);
+        $raw  = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($code === 401 && !$isRetry && self::refreshAccessToken()) {
+            return self::get($path, $query, true);
+        }
+        if ($raw === false || $code >= 300) {
+            error_log("FreeAgent API error (HTTP $code) on $path: " . $raw);
+            return null;
+        }
+        $data = json_decode($raw, true);
+        return is_array($data) ? $data : null;
+    }
+
+    /** @return array[] each with url, name, bank_name, current_balance, ... */
+    public static function listBankAccounts(): array {
+        $data = self::get('/bank_accounts');
+        return $data['bank_accounts'] ?? [];
+    }
+
+    /**
+     * @param string      $bankAccountUrl full https://api.freeagent.com/v2/bank_accounts/:id URL
+     * @param string|null $updatedSince   ISO 8601 — only transactions touched since this
+     * @param string|null $fromDate       YYYY-MM-DD — used instead of $updatedSince on first sync
+     * @return array[] raw FreeAgent bank_transaction rows
+     */
+    public static function listBankTransactions(string $bankAccountUrl, ?string $updatedSince = null, ?string $fromDate = null): array {
+        $query = ['bank_account' => $bankAccountUrl, 'view' => 'all'];
+        if ($updatedSince) $query['updated_since'] = $updatedSince;
+        elseif ($fromDate)  $query['from_date']     = $fromDate;
+
+        $all  = [];
+        $page = 1;
+        // FreeAgent's pagination isn't documented for this endpoint; page defensively
+        // and stop once a page comes back short of a full page or empty.
+        $perPage = 100;
+        while ($page <= 50) {
+            $data = self::get('/bank_transactions', $query + ['page' => $page, 'per_page' => $perPage]);
+            $batch = $data['bank_transactions'] ?? [];
+            if (!$batch) break;
+            $all = array_merge($all, $batch);
+            if (count($batch) < $perPage) break;
+            $page++;
+        }
+        return $all;
+    }
+}
