@@ -3,6 +3,39 @@
 // TPA IMS — Admin Dashboard
 // =====================================================
 
+// ── AJAX: Recent Leads table (DataTables server-side) ──
+// Handled before header.php (which prints the full HTML document) so the
+// JSON response isn't preceded by markup.
+if (isset($_GET['ajax']) && $_GET['ajax'] === 'recent_leads') {
+    require_once __DIR__ . '/includes/auth.php';
+    require_once __DIR__ . '/includes/functions.php';
+    startSecureSession();
+    requireLogin();
+    $db = getDB();
+    require_once __DIR__ . '/includes/datatable-helper.php';
+    handleDataTableRequest(
+        $db,
+        'SELECT id, name, phone, child_name, child_year, course_interest, source, status, whatsapp, created_at FROM leads',
+        [],
+        ['name', 'child_name', 'course_interest', 'source', 'status', 'created_at'],
+        function (array $l): array {
+            $contactBtn = '';
+            if ($l['whatsapp'] ?? $l['phone']) {
+                $contactBtn = ' <a href="' . h(waLink($l['whatsapp'] ?: $l['phone'])) . '" target="_blank" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;"><i class="bi bi-whatsapp"></i></a>';
+            }
+            return [
+                h($l['name']) . '<br><small class="text-muted">' . h($l['phone'] ?? '') . '</small>',
+                h($l['child_name'] ?? '—') . ' <span class="badge bg-light text-dark border">' . h($l['child_year'] ?? '') . '</span>',
+                h($l['course_interest'] ?? '—'),
+                h($l['source'] ?? '—'),
+                leadStatusBadge($l['status']),
+                '<span class="text-muted small">' . timeAgo($l['created_at']) . '</span>',
+                '<a href="leads/view.php?id=' . (int) $l['id'] . '" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;">View</a>' . $contactBtn,
+            ];
+        }
+    );
+}
+
 $page_title   = 'Dashboard';
 $page_section = 'dashboard';
 
@@ -19,6 +52,19 @@ $overdueAmount  = $db->query('SELECT COALESCE(SUM(amount_due),0) FROM invoices W
 
 // Fees collected this month
 $feeThisMonth   = $db->query('SELECT COALESCE(SUM(amount),0) FROM payments WHERE YEAR(payment_date)=YEAR(NOW()) AND MONTH(payment_date)=MONTH(NOW())')->fetchColumn();
+
+// ── KPI trends ─────────────────────────────────────────
+$feeLastMonth    = (float) $db->query('SELECT COALESCE(SUM(amount),0) FROM payments WHERE YEAR(payment_date)=YEAR(DATE_SUB(NOW(),INTERVAL 1 MONTH)) AND MONTH(payment_date)=MONTH(DATE_SUB(NOW(),INTERVAL 1 MONTH))')->fetchColumn();
+$feeTrendPct     = $feeLastMonth > 0 ? round((((float)$feeThisMonth - $feeLastMonth) / $feeLastMonth) * 100) : ((float)$feeThisMonth > 0 ? 100 : 0);
+
+$leadsThisWeek   = (int) $db->query("SELECT COUNT(*) FROM leads WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)")->fetchColumn();
+$leadsLastWeek   = (int) $db->query("SELECT COUNT(*) FROM leads WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 14 DAY) AND created_at < DATE_SUB(CURDATE(), INTERVAL 7 DAY)")->fetchColumn();
+$leadsTrendDelta = $leadsThisWeek - $leadsLastWeek;
+
+$studentsNewThisMonth = (int) $db->query("SELECT COUNT(*) FROM students WHERE status='active' AND YEAR(join_date)=YEAR(NOW()) AND MONTH(join_date)=MONTH(NOW())")->fetchColumn();
+
+$overdueWeekAgo  = (int) $db->query("SELECT COUNT(*) FROM invoices WHERE status='overdue' AND due_date <= DATE_SUB(CURDATE(), INTERVAL 7 DAY)")->fetchColumn();
+$overdueTrendDelta = $overdueInvoices - $overdueWeekAgo;
 
 // Today's attendance
 $todayTotal     = $db->query('SELECT COUNT(*) FROM attendance WHERE date = CURDATE()')->fetchColumn();
@@ -54,10 +100,6 @@ $overdueList = $db->query("SELECT i.invoice_number, i.amount_due, i.due_date,
     FROM invoices i JOIN students s ON i.student_id = s.id
     WHERE i.status = 'overdue' ORDER BY i.due_date ASC LIMIT 8")->fetchAll();
 
-// ── Recent lead activity ──────────────────────────────
-
-$recentLeads = $db->query("SELECT * FROM leads ORDER BY created_at DESC LIMIT 6")->fetchAll();
-
 // ── Today's batches ───────────────────────────────────
 
 $dayName = date('l'); // e.g. Monday
@@ -86,42 +128,54 @@ $todayBatches = $todayBatches->fetchAll();
 <div class="row g-3 mb-4">
 
   <div class="col-6 col-xl-3">
-    <div class="stat-card d-flex align-items-center gap-3">
+    <div class="kpi-card d-flex align-items-center gap-3">
       <div class="stat-icon" style="background:#e8f5e9;color:#2e7d32;"><i class="bi bi-people-fill"></i></div>
       <div>
-        <div class="stat-label">Active Students</div>
-        <div class="stat-value"><?= number_format($totalStudents) ?></div>
+        <div class="kpi-label">Active Students</div>
+        <div class="kpi-value" data-countup="<?= (int)$totalStudents ?>">0</div>
+        <span class="kpi-trend <?= $studentsNewThisMonth > 0 ? 'kpi-trend-up' : 'kpi-trend-flat' ?>">
+          <i class="bi bi-arrow-up-short"></i><?= $studentsNewThisMonth ?> this month
+        </span>
       </div>
     </div>
   </div>
 
   <div class="col-6 col-xl-3">
-    <div class="stat-card d-flex align-items-center gap-3">
+    <div class="kpi-card d-flex align-items-center gap-3">
       <div class="stat-icon" style="background:#fff3e0;color:#e65100;"><i class="bi bi-funnel-fill"></i></div>
       <div>
-        <div class="stat-label">Active Leads</div>
-        <div class="stat-value"><?= number_format($totalLeads) ?></div>
+        <div class="kpi-label">Active Leads</div>
+        <div class="kpi-value" data-countup="<?= (int)$totalLeads ?>">0</div>
+        <span class="kpi-trend <?= $leadsTrendDelta > 0 ? 'kpi-trend-up' : ($leadsTrendDelta < 0 ? 'kpi-trend-down' : 'kpi-trend-flat') ?>">
+          <i class="bi bi-arrow-<?= $leadsTrendDelta >= 0 ? 'up' : 'down' ?>-short"></i><?= $leadsThisWeek ?> this week
+        </span>
       </div>
     </div>
   </div>
 
   <div class="col-6 col-xl-3">
-    <div class="stat-card d-flex align-items-center gap-3">
+    <div class="kpi-card d-flex align-items-center gap-3">
       <div class="stat-icon" style="background:#e3f2fd;color:#1565c0;"><i class="bi bi-currency-pound"></i></div>
       <div>
-        <div class="stat-label">Fees This Month</div>
-        <div class="stat-value"><?= formatMoney($feeThisMonth) ?></div>
+        <div class="kpi-label">Fees This Month</div>
+        <div class="kpi-value font-mono" data-countup-money="<?= (float)$feeThisMonth ?>">£0</div>
+        <span class="kpi-trend <?= $feeTrendPct > 0 ? 'kpi-trend-up' : ($feeTrendPct < 0 ? 'kpi-trend-down' : 'kpi-trend-flat') ?>">
+          <i class="bi bi-arrow-<?= $feeTrendPct >= 0 ? 'up' : 'down' ?>-short"></i><?= abs($feeTrendPct) ?>% vs last month
+        </span>
       </div>
     </div>
   </div>
 
   <div class="col-6 col-xl-3">
-    <div class="stat-card d-flex align-items-center gap-3">
+    <div class="kpi-card d-flex align-items-center gap-3">
       <div class="stat-icon" style="background:#fce4ec;color:#c62828;"><i class="bi bi-exclamation-circle-fill"></i></div>
       <div>
-        <div class="stat-label">Overdue Invoices</div>
-        <div class="stat-value"><?= number_format($overdueInvoices) ?></div>
-        <div class="small text-danger fw-600"><?= formatMoney($overdueAmount) ?></div>
+        <div class="kpi-label">Overdue Invoices</div>
+        <div class="kpi-value" data-countup="<?= (int)$overdueInvoices ?>">0</div>
+        <div class="small text-danger fw-600 font-mono"><?= formatMoney($overdueAmount) ?></div>
+        <span class="kpi-trend <?= $overdueTrendDelta < 0 ? 'kpi-trend-up' : ($overdueTrendDelta > 0 ? 'kpi-trend-down' : 'kpi-trend-flat') ?>">
+          <i class="bi bi-arrow-<?= $overdueTrendDelta <= 0 ? 'down' : 'up' ?>-short"></i><?= $overdueTrendDelta == 0 ? 'No change' : (abs($overdueTrendDelta) . ' vs last week') ?>
+        </span>
       </div>
     </div>
   </div>
@@ -192,8 +246,8 @@ $todayBatches = $todayBatches->fetchAll();
         <p class="text-muted small">No classes scheduled for today.</p>
       <?php else: ?>
         <div class="table-responsive">
-          <table class="table table-sm mb-0">
-            <thead style="background:#f8f9fa;"><tr><th>Batch</th><th>Time</th><th>Teacher</th><th>Students</th><th></th></tr></thead>
+          <table class="table table-sm tpa-table mb-0">
+            <thead><tr><th>Batch</th><th>Time</th><th>Teacher</th><th>Students</th><th></th></tr></thead>
             <tbody>
             <?php foreach ($todayBatches as $b): ?>
               <tr>
@@ -283,26 +337,9 @@ $todayBatches = $todayBatches->fetchAll();
     <a href="leads/add.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>Add Lead</a>
   </div>
   <div class="table-responsive">
-    <table class="table table-hover mb-0 tpa-table">
+    <table class="table table-hover mb-0 tpa-table dt-table-ajax" data-ajax-url="?ajax=recent_leads" data-order-col="5" data-order-dir="desc">
       <thead><tr><th>Name</th><th>Child / Year</th><th>Course</th><th>Source</th><th>Status</th><th>Added</th><th></th></tr></thead>
-      <tbody>
-        <?php foreach ($recentLeads as $l): ?>
-          <tr>
-            <td class="fw-600"><?= h($l['name']) ?><br><small class="text-muted"><?= h($l['phone'] ?? '') ?></small></td>
-            <td><?= h($l['child_name'] ?? '—') ?> <span class="badge bg-light text-dark border"><?= h($l['child_year'] ?? '') ?></span></td>
-            <td><?= h($l['course_interest'] ?? '—') ?></td>
-            <td><?= h($l['source'] ?? '—') ?></td>
-            <td><?= leadStatusBadge($l['status']) ?></td>
-            <td class="text-muted small"><?= timeAgo($l['created_at']) ?></td>
-            <td>
-              <a href="leads/view.php?id=<?= $l['id'] ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;">View</a>
-              <?php if ($l['whatsapp'] ?? $l['phone']): ?>
-                <a href="<?= h(waLink($l['whatsapp'] ?: $l['phone'])) ?>" target="_blank" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;"><i class="bi bi-whatsapp"></i></a>
-              <?php endif; ?>
-            </td>
-          </tr>
-        <?php endforeach; ?>
-      </tbody>
+      <tbody></tbody>
     </table>
   </div>
 </div>
@@ -314,20 +351,23 @@ $pipelineLabels  = json_encode(array_map(fn($s) => str_replace('_',' ',ucfirst($
 $pipelineValues  = json_encode(array_values($pipeline));
 $pipelineColours = json_encode(array_values(array_intersect_key($statusColors, $pipeline)));
 
+$tooltipStyle = "backgroundColor:'#0A1628', padding:10, cornerRadius:8, titleFont:{weight:'700'}, displayColors:false";
+
 $extra_js = <<<JS
 <script>
 // Fee collection bar chart
 new Chart(document.getElementById('feeChart'), {
   type: 'bar',
   data: { labels: {$chartLabelsJson}, datasets:[{ label:'Fees (£)', data: {$chartValuesJson},
-    backgroundColor:'rgba(10,22,40,.8)', borderRadius:6 }]},
-  options:{ responsive:true, plugins:{legend:{display:false}}, scales:{ y:{ ticks:{ callback:v=>'£'+v }}}}
+    backgroundColor:'rgba(10,22,40,.85)', hoverBackgroundColor:'#F5A623', borderRadius:6, maxBarThickness:46 }]},
+  options:{ responsive:true, plugins:{legend:{display:false}, tooltip:{ {$tooltipStyle}, callbacks:{ label: c => '£' + c.parsed.y.toLocaleString() } }},
+    scales:{ y:{ ticks:{ callback:v=>'£'+v }, grid:{ color:'#eef0f3' } }, x:{ grid:{ display:false } } } }
 });
 // Lead pipeline pie
 new Chart(document.getElementById('leadPie'), {
   type: 'doughnut',
-  data: { labels: {$pipelineLabels}, datasets:[{ data: {$pipelineValues}, backgroundColor: {$pipelineColours}, borderWidth:2 }]},
-  options:{ responsive:true, plugins:{legend:{display:false}}, cutout:'65%' }
+  data: { labels: {$pipelineLabels}, datasets:[{ data: {$pipelineValues}, backgroundColor: {$pipelineColours}, borderWidth:2, borderColor:'#fff' }]},
+  options:{ responsive:true, plugins:{legend:{display:false}, tooltip:{ {$tooltipStyle} }}, cutout:'70%' }
 });
 // Attendance donut
 new Chart(document.getElementById('attendanceDonut'), {

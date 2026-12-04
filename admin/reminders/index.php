@@ -12,6 +12,44 @@ requireRole(['admin', 'branch_manager', 'staff']);
 $db  = getDB();
 $tab = $_GET['tab'] ?? 'fee';
 
+// ── AJAX: communication log table (DataTables server-side, log tab only) ──
+if (isset($_GET['ajax']) && $_GET['ajax'] === 'log') {
+    $fType  = $_GET['type'] ?? '';
+    $logWhere = '1=1'; $logParams = [];
+    if ($fType) { $logWhere .= ' AND c.type = ?'; $logParams[] = $fType; }
+
+    $sBadge = ['sent' => 'info text-dark', 'delivered' => 'success', 'failed' => 'danger', 'pending' => 'warning text-dark'];
+
+    require_once __DIR__ . '/../includes/datatable-helper.php';
+    handleDataTableRequest(
+        $db,
+        "SELECT c.type, c.to_number_or_email, c.message, c.template_name, c.status, c.error_message,
+                COALESCE(c.sent_at, c.created_at) AS display_time, COALESCE(u.name,'Auto/System') AS sent_by_name
+         FROM communications c LEFT JOIN users u ON u.id = c.sent_by WHERE $logWhere",
+        $logParams,
+        ['c.type', 'c.to_number_or_email', 'c.message', 'c.status', 'sent_by_name', 'display_time'],
+        function (array $c) use ($sBadge): array {
+            if ($c['type'] === 'whatsapp')   $typeBadge = '<span class="badge bg-success"><i class="bi bi-whatsapp me-1"></i>WA</span>';
+            elseif ($c['type'] === 'email')  $typeBadge = '<span class="badge bg-primary"><i class="bi bi-envelope me-1"></i>Email</span>';
+            else                              $typeBadge = '<span class="badge bg-secondary">' . h($c['type']) . '</span>';
+            $cls   = $sBadge[$c['status']] ?? 'secondary';
+            $title = $c['message'] ?? $c['template_name'] ?? '';
+            $statusCell = '<span class="badge bg-' . $cls . '">' . h(ucfirst($c['status'])) . '</span>';
+            if ($c['status'] === 'failed' && $c['error_message']) {
+                $statusCell .= ' <i class="bi bi-info-circle text-danger ms-1" title="' . h($c['error_message']) . '"></i>';
+            }
+            return [
+                $typeBadge,
+                h($c['to_number_or_email'] ?? '—'),
+                '<span class="small text-muted" style="max-width:280px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:inline-block;" title="' . h($title) . '">' . h(mb_substr($title ?: '—', 0, 80)) . '</span>',
+                $statusCell,
+                h($c['sent_by_name']),
+                '<span class="small text-muted">' . formatDateTime($c['display_time']) . '</span>',
+            ];
+        }
+    );
+}
+
 // ── Settings cache ─────────────────────────────────────────────────────────
 $smtpOk = !empty(getSetting('smtp_host')) && !empty(getSetting('smtp_user'));
 $waOk   = !empty(getSetting('whatsapp_token')) && !empty(getSetting('whatsapp_phone_number_id'));
@@ -401,61 +439,30 @@ require_once __DIR__ . '/../includes/header.php';
 <!-- ════════════════════════════════════════════════════════════
      COMMUNICATION LOG TAB
 ════════════════════════════════════════════════════════════ -->
-<?php
-$fType  = $_GET['type'] ?? '';
-$logPage = max(1,(int)($_GET['page']??1));
-$perPage = 40;
-$logWhere = '1=1'; $logParams = [];
-if ($fType) { $logWhere .= ' AND type=?'; $logParams[] = $fType; }
-$logTotal = $db->prepare("SELECT COUNT(*) FROM communications WHERE $logWhere");
-$logTotal->execute($logParams); $logTotal = (int)$logTotal->fetchColumn();
-$logOffset = ($logPage-1)*$perPage;
-$logs = $db->prepare("SELECT c.*, COALESCE(c.sent_at, c.created_at) as display_time, u.name as sent_by_name FROM communications c LEFT JOIN users u ON u.id=c.sent_by WHERE $logWhere ORDER BY COALESCE(c.sent_at,c.created_at) DESC LIMIT $perPage OFFSET $logOffset");
-$logs->execute($logParams); $logs = $logs->fetchAll();
-?>
-<div class="d-flex gap-2 mb-3 flex-wrap">
+<?php $fType = $_GET['type'] ?? ''; ?>
+<div class="d-flex gap-2 mb-3 flex-wrap" id="log-filter-tabs">
+  <input type="hidden" data-dt-filter="type" id="log-type-filter" value="<?= h($fType) ?>">
   <?php foreach ([''=> 'All','whatsapp'=>'WhatsApp','email'=>'Email'] as $v=>$l): ?>
-    <a href="?tab=log&type=<?= $v ?>" class="btn btn-sm <?= $fType===$v?'btn-dark':'btn-outline-secondary' ?>"><?= $l ?></a>
+    <button type="button" class="btn btn-sm log-tab <?= $fType===$v?'btn-dark':'btn-outline-secondary' ?>" data-value="<?= h($v) ?>"><?= $l ?></button>
   <?php endforeach; ?>
 </div>
 <div class="tpa-table table-responsive">
-  <table class="table table-hover mb-0">
+  <table class="table table-hover mb-0 dt-table-ajax" data-ajax-url="?tab=log&ajax=log" data-order-col="5" data-order-dir="desc">
     <thead><tr><th>Type</th><th>To</th><th>Message / Subject</th><th>Status</th><th>Sent By</th><th>Date/Time</th></tr></thead>
-    <tbody>
-      <?php foreach ($logs as $c):
-        $sBadge = ['sent'=>'info text-dark','delivered'=>'success','failed'=>'danger','pending'=>'warning text-dark'];
-        $cls = $sBadge[$c['status']] ?? 'secondary';
-      ?>
-      <tr>
-        <td>
-          <?php if ($c['type']==='whatsapp'): ?>
-            <span class="badge bg-success"><i class="bi bi-whatsapp me-1"></i>WA</span>
-          <?php elseif ($c['type']==='email'): ?>
-            <span class="badge bg-primary"><i class="bi bi-envelope me-1"></i>Email</span>
-          <?php else: ?>
-            <span class="badge bg-secondary"><?= h($c['type']) ?></span>
-          <?php endif; ?>
-        </td>
-        <td class="small fw-600"><?= h($c['to_number_or_email'] ?? '—') ?></td>
-        <td class="small text-muted" style="max-width:280px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;" title="<?= h($c['message'] ?? $c['template_name'] ?? '') ?>">
-          <?= h(mb_substr($c['message'] ?? $c['template_name'] ?? '—', 0, 80)) ?>
-        </td>
-        <td><span class="badge bg-<?= $cls ?>"><?= h(ucfirst($c['status'])) ?></span>
-          <?php if ($c['status']==='failed' && $c['error_message']): ?>
-            <i class="bi bi-info-circle text-danger ms-1" title="<?= h($c['error_message']) ?>"></i>
-          <?php endif; ?>
-        </td>
-        <td class="small"><?= h($c['sent_by_name'] ?? 'Auto/System') ?></td>
-        <td class="small text-muted"><?= formatDateTime($c['display_time']) ?></td>
-      </tr>
-      <?php endforeach; ?>
-      <?php if (empty($logs)): ?>
-        <tr><td colspan="6" class="text-center text-muted py-4">No communications recorded yet.</td></tr>
-      <?php endif; ?>
-    </tbody>
+    <tbody></tbody>
   </table>
 </div>
-<?= paginate($logTotal, $logPage, $perPage, '?tab=log&type='.urlencode($fType)) ?>
+<script>
+document.querySelectorAll('#log-filter-tabs .log-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#log-filter-tabs .log-tab').forEach(b => { b.classList.remove('btn-dark'); b.classList.add('btn-outline-secondary'); });
+    btn.classList.remove('btn-outline-secondary'); btn.classList.add('btn-dark');
+    const input = document.getElementById('log-type-filter');
+    input.value = btn.dataset.value;
+    input.dispatchEvent(new Event('change'));
+  });
+});
+</script>
 <?php endif; ?>
 
 <script>

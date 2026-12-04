@@ -1,0 +1,123 @@
+/* =====================================================
+   TPA IMS — Admin Theme (Phase A modernization layer)
+   Additive on top of admin/includes/header.php's inline
+   <style> block — do not duplicate --navy/--gold/sidebar
+   tokens here, they remain defined there.
+   ===================================================== */
+
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+:root {
+  /* Bootstrap variable overrides */
+  --bs-body-bg: #f7f8fa;
+  --bs-body-font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --bs-border-color: #e7e9ee;
+  --bs-border-color-translucent: rgba(10,22,40,.06);
+  --bs-primary: var(--navy);
+  --bs-primary-rgb: 10,22,40;
+  --bs-card-border-radius: .75rem;
+  --bs-card-border-color: #e7e9ee;
+  --bs-focus-ring-color: rgba(245,166,35,.25);
+
+  /* New design tokens */
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', monospace;
+  --radius-sm: .5rem;
+  --radius-md: .75rem;
+  --radius-lg: 1rem;
+  --shadow-card: 0 1px 3px rgba(10,22,40,.05), 0 1px 2px rgba(10,22,40,.03);
+  --shadow-card-hover: 0 4px 14px rgba(10,22,40,.08), 0 1px 3px rgba(10,22,40,.05);
+  --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+  --success: #1aab5f;
+  --danger: #e5484d;
+  --warning: #f5a623;
+  --info: #3b82f6;
+}
+
+body { font-family: var(--font-sans); }
+
+/* ── Tabular numerals for KPIs / currency / table numbers ── */
+.font-mono, .tabular-num,
+.stat-value, .kpi-value, .fw-700.text-success, .fw-700.text-danger {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Snappy, scoped transitions (no blanket * transition) ── */
+.card, .stat-card, .kpi-card, .btn, .nav-link, .sidebar-nav a,
+.form-control, .form-select, .page-link, .dropdown-item, .badge {
+  transition: border-color .18s var(--ease-snappy), box-shadow .18s var(--ease-snappy),
+              transform .18s var(--ease-snappy), background-color .18s var(--ease-snappy),
+              color .18s var(--ease-snappy);
+}
+
+/* ── Card polish ── */
+.card { box-shadow: var(--shadow-card); border-radius: var(--radius-md); border-color: var(--bs-border-color); }
+.card-body { padding: 1.25rem; }
+
+/* ── KPI cards ── */
+.kpi-card {
+  border-radius: var(--radius-md);
+  padding: 20px 22px;
+  background: #fff;
+  border: 1px solid var(--bs-border-color);
+  box-shadow: var(--shadow-card);
+  cursor: default;
+}
+.kpi-card:hover { border-color: var(--gold); box-shadow: var(--shadow-card-hover); transform: translateY(-2px); }
+.kpi-label { font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: #8898a0; margin-bottom: 4px; }
+.kpi-value { font-size: 1.8rem; font-weight: 900; color: var(--navy); line-height: 1; }
+.kpi-trend { display: inline-flex; align-items: center; gap: 2px; font-size: .72rem; font-weight: 700; margin-top: 6px; padding: 2px 8px; border-radius: 999px; }
+.kpi-trend-up { color: var(--success); background: rgba(26,171,95,.1); }
+.kpi-trend-down { color: var(--danger); background: rgba(229,72,77,.1); }
+.kpi-trend-flat { color: #8898a0; background: rgba(136,152,160,.1); }
+
+/* ── Sticky table headers ── */
+.tpa-table thead th, table.dataTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+/* ── Badge consistency ── */
+.badge-pill { border-radius: 999px; font-weight: 700; font-size: .72rem; letter-spacing: .02em; padding: 4px 10px; }
+
+/* ── Focus visibility (keyboard nav) ── */
+a:focus-visible, button:focus-visible, .btn:focus-visible,
+.sidebar-nav a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+/* ── Empty states ── */
+.empty-state { text-align: center; padding: 48px 20px; color: #8898a0; }
+.empty-state i { font-size: 2.25rem; display: block; margin-bottom: 10px; opacity: .5; }
+.empty-state p { margin: 0; font-size: .9rem; }
+
+/* ── AJAX table skeleton shimmer ── */
+.dt-skeleton-row { display: flex; gap: 10px; padding: 12px 14px; }
+.dt-skeleton-cell {
+  height: 14px; border-radius: 4px; flex: 1;
+  background: linear-gradient(90deg, #eef0f3 25%, #f6f7f9 37%, #eef0f3 63%);
+  background-size: 400% 100%;
+  animation: dt-shimmer 1.4s ease infinite;
+}
+@keyframes dt-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+
+/* ── Toast stack ── */
+#toast-stack { position: fixed; bottom: 20px; right: 20px; z-index: 1080; display: flex; flex-direction: column; gap: 10px; max-width: 360px; }
+#toast-stack .toast { border-radius: var(--radius-sm); box-shadow: var(--shadow-card-hover); border: 1px solid var(--bs-border-color); }
+
+/* ── Mobile sidebar backdrop ── */
+.sidebar-backdrop {
+  position: fixed; inset: 0;
+  background: rgba(10,22,40,.45);
+  z-index: 1035;
+  opacity: 0; visibility: hidden;
+  transition: opacity .2s var(--ease-snappy), visibility .2s var(--ease-snappy);
+}
+.sidebar-backdrop.show { opacity: 1; visibility: visible; }
+@media (min-width: 992px) { .sidebar-backdrop { display: none; } }
+
+/* ── Breadcrumb spacing polish ── */
+.breadcrumb-item + .breadcrumb-item::before { color: #c3c9d1; }

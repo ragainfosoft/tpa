@@ -120,7 +120,7 @@ require_once __DIR__ . '/../includes/header.php';
             <i class="bi bi-pencil-square"></i>
           </button>
           <?php if ($u['id'] !== currentUserId()): ?>
-            <a href="users.php?toggle=<?= $u['id'] ?>" class="btn btn-sm <?= $u['is_active'] ? 'btn-outline-danger' : 'btn-outline-success' ?> py-0 px-2" onclick="return confirm('Toggle active status for this user?');">
+            <a href="users.php?toggle=<?= $u['id'] ?>" class="btn btn-sm <?= $u['is_active'] ? 'btn-outline-danger' : 'btn-outline-success' ?> py-0 px-2" data-confirm="Toggle active status for this user?">
               <i class="bi bi-power"></i>
             </a>
           <?php endif; ?>

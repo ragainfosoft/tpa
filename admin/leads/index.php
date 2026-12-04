@@ -3,6 +3,65 @@
 // TPA IMS — Leads CRM Index (Kanban + Table view)
 // =====================================================
 
+// ── AJAX: leads table view (DataTables server-side) ──
+// Handled before header.php (which prints the full HTML document) so the
+// JSON response isn't preceded by markup. The kanban view's own fetch()
+// drag-drop update (further below) is untouched.
+if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
+    require_once __DIR__ . '/../includes/auth.php';
+    require_once __DIR__ . '/../includes/functions.php';
+    startSecureSession();
+    requireLogin();
+    $db = getDB();
+
+    $search  = trim($_GET['q'] ?? '');
+    $fStatus = $_GET['status'] ?? '';
+    $fSource = $_GET['source'] ?? '';
+    $where   = '1=1';
+    $params  = [];
+    if ($search)  { $where .= ' AND (l.name LIKE ? OR l.email LIKE ? OR l.phone LIKE ? OR l.child_name LIKE ?)'; $p = "%$search%"; $params = array_merge($params, [$p,$p,$p,$p]); }
+    if ($fStatus) { $where .= ' AND l.status = ?'; $params[] = $fStatus; }
+    if ($fSource) { $where .= ' AND l.source = ?'; $params[] = $fSource; }
+
+    require_once __DIR__ . '/../includes/datatable-helper.php';
+    handleDataTableRequest(
+        $db,
+        "SELECT l.id, l.name, l.email, l.phone, l.whatsapp, l.emergency_phone, l.child_name, l.child_year,
+                l.course_interest, l.centre, l.source, l.status, l.next_followup_date,
+                COALESCE(u.name,'—') AS assigned_name
+         FROM leads l LEFT JOIN users u ON l.assigned_to = u.id WHERE $where",
+        $params,
+        ['l.name', 'l.child_name', 'l.course_interest', 'l.centre', 'l.source', 'l.status', 'l.next_followup_date', 'assigned_name'],
+        function (array $l): array {
+            $contactBtn = '';
+            if ($l['whatsapp'] ?? $l['phone']) {
+                $contactBtn = ' <a href="' . h(waLink($l['whatsapp'] ?: $l['phone'])) . '" target="_blank" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;"><i class="bi bi-whatsapp"></i></a>';
+            }
+            $emergency = '';
+            if (!empty($l['emergency_phone']) && $l['emergency_phone'] !== ($l['phone'] ?? '')) {
+                $emergency = '<div class="small text-muted"><i class="bi bi-telephone-plus me-1"></i>Emergency: ' . h($l['emergency_phone']) . '</div>';
+            }
+            $followUp = '<span class="text-muted small">—</span>';
+            if ($l['next_followup_date']) {
+                $over = $l['next_followup_date'] < date('Y-m-d');
+                $followUp = '<span class="' . ($over ? 'text-danger fw-700' : '') . ' small">' . formatDate($l['next_followup_date']) . '</span>';
+            }
+            return [
+                '<div class="fw-600">' . h($l['name']) . '</div><div class="small text-muted">' . h($l['email'] ?? '') . ' ' . h($l['phone'] ?? '') . '</div>' . $emergency,
+                h($l['child_name'] ?? '—') . ' <span class="badge bg-light text-dark border">' . h($l['child_year'] ?? '') . '</span>',
+                h($l['course_interest'] ?? '—'),
+                h($l['centre'] ?? '—'),
+                '<span class="badge bg-light text-dark border">' . h($l['source'] ?? '') . '</span>',
+                leadStatusBadge($l['status']),
+                $followUp,
+                '<span class="small">' . h($l['assigned_name']) . '</span>',
+                '<a href="view.php?id=' . (int) $l['id'] . '" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;">View</a>' . $contactBtn,
+            ];
+        },
+        'l.id DESC'
+    );
+}
+
 $page_title   = 'Lead CRM';
 $page_section = 'leads';
 require_once __DIR__ . '/../includes/header.php';
@@ -25,14 +84,12 @@ $staffList = $db->query('SELECT id, name FROM users WHERE role IN ("admin","staf
 // View toggle
 $view = $_GET['view'] ?? '';
 
-// Filters for table view
+// Filters for table view — only used to pre-populate the filter bar; the
+// table itself is fetched via AJAX (see the ajax branch above).
 $search  = trim($_GET['q'] ?? '');
 $fStatus = $_GET['status'] ?? '';
 $fSource = $_GET['source'] ?? '';
-$page    = max(1, (int)($_GET['page'] ?? 1));
-$perPage = 25;
 
-// Build lead query
 $where  = '1=1';
 $params = [];
 if ($search)  { $where .= ' AND (l.name LIKE ? OR l.email LIKE ? OR l.phone LIKE ? OR l.child_name LIKE ?)'; $p = "%$search%"; $params = array_merge($params, [$p,$p,$p,$p]); }
@@ -42,13 +99,6 @@ if ($fSource) { $where .= ' AND l.source = ?'; $params[] = $fSource; }
 $countStmt = $db->prepare("SELECT COUNT(*) FROM leads l WHERE $where");
 $countStmt->execute($params);
 $total = (int) $countStmt->fetchColumn();
-
-$offset = ($page - 1) * $perPage;
-$leads  = $db->prepare("SELECT l.*, u.name as assigned_name FROM leads l
-    LEFT JOIN users u ON l.assigned_to = u.id
-    WHERE $where ORDER BY l.created_at DESC LIMIT $perPage OFFSET $offset");
-$leads->execute($params);
-$leads = $leads->fetchAll();
 
 // Kanban data
 $kanbanData = [];
@@ -150,66 +200,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
 
 <!-- ── TABLE VIEW ─────────────────────────────────── -->
 <div class="stat-card mb-3">
-  <form method="GET" class="row g-2 align-items-end">
-    <input type="hidden" name="view" value="table">
-    <div class="col-sm-4"><input type="search" name="q" class="form-control form-control-sm" placeholder="Search name, email, phone…" value="<?= h($search) ?>"></div>
+  <div class="row g-2 align-items-end">
+    <div class="col-sm-4"><input type="search" data-dt-filter="q" class="form-control form-control-sm" placeholder="Search name, email, phone…" value="<?= h($search) ?>"></div>
     <div class="col-sm-2">
-      <select name="status" class="form-select form-select-sm">
+      <select data-dt-filter="status" class="form-select form-select-sm">
         <option value="">All statuses</option>
         <?php foreach ($columns as $s => $c): ?><option value="<?= $s ?>" <?= $fStatus===$s?'selected':'' ?>><?= $c['label'] ?></option><?php endforeach; ?>
       </select>
     </div>
     <div class="col-sm-2">
-      <select name="source" class="form-select form-select-sm">
+      <select data-dt-filter="source" class="form-select form-select-sm">
         <option value="">All sources</option>
         <?php foreach (getLeadSources() as $src): ?>
           <option <?= $fSource===$src?'selected':'' ?>><?= $src ?></option>
         <?php endforeach; ?>
       </select>
     </div>
-    <div class="col-sm-auto"><button class="btn btn-sm btn-dark">Filter</button> <a href="index.php?view=table" class="btn btn-sm btn-outline-secondary">Clear</a></div>
-  </form>
+    <div class="col-sm-auto"><a href="index.php?view=table" class="btn btn-sm btn-outline-secondary">Clear</a></div>
+  </div>
 </div>
 
 <div class="tpa-table table-responsive mb-3">
-  <table class="table table-hover mb-0">
+  <table class="table table-hover mb-0 dt-table-ajax" data-ajax-url="?view=table&ajax=1">
     <thead><tr><th>Name / Contact</th><th>Child</th><th>Course</th><th>Centre</th><th>Source</th><th>Status</th><th>Follow-Up</th><th>Assigned</th><th></th></tr></thead>
-    <tbody>
-      <?php foreach ($leads as $l): ?>
-        <tr>
-          <td>
-            <div class="fw-600"><?= h($l['name']) ?></div>
-            <div class="small text-muted"><?= h($l['email'] ?? '') ?> <?= h($l['phone'] ?? '') ?></div>
-            <?php if (!empty($l['emergency_phone']) && $l['emergency_phone'] !== ($l['phone'] ?? '')): ?>
-              <div class="small text-muted"><i class="bi bi-telephone-plus me-1"></i>Emergency: <?= h($l['emergency_phone']) ?></div>
-            <?php endif; ?>
-          </td>
-          <td><?= h($l['child_name'] ?? '—') ?> <span class="badge bg-light text-dark border"><?= h($l['child_year'] ?? '') ?></span></td>
-          <td><?= h($l['course_interest'] ?? '—') ?></td>
-          <td><?= h($l['centre'] ?? '—') ?></td>
-          <td><span class="badge bg-light text-dark border"><?= h($l['source'] ?? '') ?></span></td>
-          <td><?= leadStatusBadge($l['status']) ?></td>
-          <td>
-            <?php if ($l['next_followup_date']):
-              $over = $l['next_followup_date'] < date('Y-m-d'); ?>
-              <span class="<?= $over?'text-danger fw-700':'' ?> small"><?= formatDate($l['next_followup_date']) ?></span>
-            <?php else: ?><span class="text-muted small">—</span><?php endif; ?>
-          </td>
-          <td class="small"><?= h($l['assigned_name'] ?? '—') ?></td>
-          <td>
-            <div class="d-flex gap-1">
-              <a href="view.php?id=<?= $l['id'] ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;">View</a>
-              <?php if ($l['whatsapp'] ?? $l['phone']): ?>
-                <a href="<?= h(waLink($l['whatsapp'] ?: $l['phone'])) ?>" target="_blank" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;"><i class="bi bi-whatsapp"></i></a>
-              <?php endif; ?>
-            </div>
-          </td>
-        </tr>
-      <?php endforeach; ?>
-    </tbody>
+    <tbody></tbody>
   </table>
 </div>
-<?= paginate($total, $page, $perPage, '?view=table&q='.urlencode($search).'&status='.urlencode($fStatus).'&source='.urlencode($fSource)) ?>
 
 <?php endif; ?>
 

@@ -189,7 +189,7 @@ require_once __DIR__ . '/../includes/header.php';
         <?php else: ?>
             <a href="<?= h($c['meeting_url']) ?>" target="_blank" class="btn flex-grow-1 fw-700" style="background:#e0f2fe;color:#0369a1;font-size:.8rem;"><i class="bi bi-camera-video me-1"></i>Join Link</a>
         <?php endif; ?>
-        <a href="index.php?delete=<?= $c['id'] ?>" class="btn btn-outline-danger px-2" onclick="return confirm('Cancel this class?')" style="font-size:.8rem;"><i class="bi bi-trash"></i></a>
+        <a href="index.php?delete=<?= $c['id'] ?>" class="btn btn-outline-danger px-2" data-confirm="Cancel this class?" style="font-size:.8rem;"><i class="bi bi-trash"></i></a>
       </div>
     </div>
   </div>

@@ -234,7 +234,7 @@ require_once __DIR__ . '/../includes/header.php';
             </div>
             <div class="d-flex flex-column gap-1">
               <a href="create.php?id=<?= $quizId ?>&edit_q=<?= $q['id'] ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Edit</a>
-              <a href="create.php?id=<?= $quizId ?>&delete_q=<?= $q['id'] ?>" class="btn btn-sm btn-outline-danger py-0 px-2" onclick="return confirm('Delete this question?')">Del</a>
+              <a href="create.php?id=<?= $quizId ?>&delete_q=<?= $q['id'] ?>" class="btn btn-sm btn-outline-danger py-0 px-2" data-confirm="Delete this question?">Del</a>
             </div>
           </div>
         </div>

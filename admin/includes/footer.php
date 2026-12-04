@@ -7,6 +7,29 @@ if (function_exists('currentRole') && currentRole() === 'teacher') {
   </div><!-- /.content-area -->
 </main>
 
+<!-- ── Toast stack ──────────────────────────────────────── -->
+<div id="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+<!-- ── Shared confirmation modal (replaces native confirm()) ── -->
+<div class="modal fade" id="confirm-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-body py-4">
+        <div class="d-flex align-items-start gap-3">
+          <div class="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style="width:40px;height:40px;background:rgba(229,72,77,.1);color:var(--danger,#e5484d);">
+            <i class="bi bi-exclamation-triangle-fill"></i>
+          </div>
+          <div id="confirm-modal-text" class="pt-1"></div>
+        </div>
+      </div>
+      <div class="modal-footer border-0 pt-0">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-sm btn-danger" id="confirm-modal-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ── Scripts ───────────────────────────────────────── -->
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
@@ -14,17 +37,147 @@ if (function_exists('currentRole') && currentRole() === 'teacher') {
 <script src="https://cdn.datatables.net/1.13.7/js/dataTables.bootstrap5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@formkit/auto-animate@0.8.1/dist/auto-animate.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/countup.js@2.8.0/dist/countUp.umd.js"></script>
 <script>
-// Sidebar mobile toggle
-document.getElementById('sidebarToggle')?.addEventListener('click', () => {
-  document.getElementById('sidebar').classList.toggle('show');
+// Chart.js brand defaults — applies to every chart on every page automatically
+if (window.Chart) {
+  Chart.defaults.font.family = "'Plus Jakarta Sans', system-ui, sans-serif";
+  Chart.defaults.color = '#5b6472';
+}
+
+// ── Sidebar mobile toggle + backdrop ─────────────────
+(() => {
+  const sidebar  = document.getElementById('sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  const toggle   = document.getElementById('sidebarToggle');
+  if (!sidebar || !backdrop) return;
+
+  const open  = () => { sidebar.classList.add('show'); backdrop.classList.add('show'); };
+  const close = () => { sidebar.classList.remove('show'); backdrop.classList.remove('show'); };
+
+  toggle?.addEventListener('click', () => sidebar.classList.contains('show') ? close() : open());
+  backdrop.addEventListener('click', close);
+  sidebar.querySelectorAll('.sidebar-nav a').forEach(a => a.addEventListener('click', () => {
+    if (window.innerWidth < 992) close();
+  }));
+})();
+
+// ── Toasts (layered on top of existing flash banners, which still render) ──
+function showToast(message, type) {
+  type = type || 'info';
+  const iconMap = { success: 'check-circle-fill', danger: 'x-circle-fill', warning: 'exclamation-triangle-fill', info: 'info-circle-fill' };
+  const colorMap = { success: '#1aab5f', danger: '#e5484d', warning: '#f5a623', info: '#3b82f6' };
+  const stack = document.getElementById('toast-stack');
+  if (!stack) return;
+  const el = document.createElement('div');
+  el.className = 'toast align-items-center border-0 show';
+  el.setAttribute('role', 'alert');
+  el.innerHTML = `<div class="d-flex">
+      <div class="toast-body d-flex align-items-center gap-2">
+        <i class="bi bi-${iconMap[type] || iconMap.info}" style="color:${colorMap[type] || colorMap.info}"></i>${message}
+      </div>
+      <button type="button" class="btn-close me-2 m-auto" data-bs-dismiss="toast"></button>
+    </div>`;
+  stack.appendChild(el);
+  const t = new bootstrap.Toast(el, { delay: 4500 });
+  t.show();
+  el.addEventListener('hidden.bs.toast', () => el.remove());
+}
+
+// Mirror any server-rendered flash banner into a toast, once, on load
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('.content-area > .alert[role="alert"]').forEach(banner => {
+    const type = ['success','danger','warning','info'].find(t => banner.classList.contains('alert-' + t)) || 'info';
+    showToast(banner.textContent.trim(), type);
+  });
 });
 
-// Auto-init DataTables on any .dt-table
+// ── Confirmation modal: intercepts [data-confirm] instead of native confirm() ──
+document.addEventListener('DOMContentLoaded', () => {
+  const modalEl = document.getElementById('confirm-modal');
+  if (!modalEl || !window.bootstrap) return;
+  const modal = new bootstrap.Modal(modalEl);
+  const textEl = document.getElementById('confirm-modal-text');
+  const okBtn  = document.getElementById('confirm-modal-ok');
+  let pendingEl = null;
+
+  document.querySelectorAll('[data-confirm]').forEach(el => {
+    el.addEventListener('click', function (e) {
+      if (this.dataset.confirmed === '1') return; // already approved, let it through
+      e.preventDefault();
+      pendingEl = this;
+      textEl.textContent = this.dataset.confirm;
+      modal.show();
+    });
+  });
+
+  okBtn?.addEventListener('click', () => {
+    modal.hide();
+    if (!pendingEl) return;
+    pendingEl.dataset.confirmed = '1';
+    if (pendingEl.tagName === 'FORM' || pendingEl.closest('form') && pendingEl.type === 'submit') {
+      (pendingEl.tagName === 'FORM' ? pendingEl : pendingEl.closest('form')).requestSubmit ?
+        (pendingEl.tagName === 'FORM' ? pendingEl : pendingEl.closest('form')).requestSubmit(pendingEl.tagName === 'FORM' ? undefined : pendingEl) :
+        (pendingEl.tagName === 'FORM' ? pendingEl : pendingEl.closest('form')).submit();
+    } else {
+      pendingEl.click();
+    }
+    pendingEl = null;
+  });
+});
+
+// Auto-init DataTables on any .dt-table (existing client-side convention)
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.dt-table').forEach(el => {
-    $(el).DataTable({ pageLength: 25, order: [], responsive: true });
+    $(el).DataTable({
+      pageLength: 25, order: [], responsive: true,
+      language: { emptyTable: '<div class="empty-state"><i class="bi bi-inbox"></i><p>No records found</p></div>' }
+    });
   });
+
+  // AJAX-powered DataTables (Phase C pages opt in via .dt-table-ajax + data-ajax-url)
+  document.querySelectorAll('.dt-table-ajax').forEach(el => {
+    const $t = $(el);
+    const orderCol = el.dataset.orderCol;
+    const table = $t.DataTable({
+      processing: true, serverSide: true, pageLength: 25, responsive: true,
+      order: orderCol !== undefined ? [[parseInt(orderCol, 10), el.dataset.orderDir || 'asc']] : [],
+      ajax: {
+        url: $t.data('ajax-url'),
+        data: function (d) {
+          document.querySelectorAll('[data-dt-filter]').forEach(f => { d[f.dataset.dtFilter] = f.value; });
+        }
+      },
+      language: {
+        processing: '<div class="dt-skeleton-row"><div class="dt-skeleton-cell"></div><div class="dt-skeleton-cell"></div><div class="dt-skeleton-cell"></div></div>',
+        emptyTable: '<div class="empty-state"><i class="bi bi-inbox"></i><p>No records found</p></div>'
+      }
+    });
+    if (window.autoAnimate) {
+      table.on('draw', () => { const body = el.querySelector('tbody'); if (body) autoAnimate(body); });
+    }
+    let debounceTimer;
+    document.querySelectorAll('[data-dt-filter]').forEach(f => {
+      f.addEventListener('input', () => { clearTimeout(debounceTimer); debounceTimer = setTimeout(() => table.ajax.reload(), 300); });
+      f.addEventListener('change', () => table.ajax.reload());
+    });
+  });
+
+  // Auto-animate on plain filter-bar containers (non-table interactions)
+  if (window.autoAnimate) {
+    document.querySelectorAll('[data-autoanimate]').forEach(el => autoAnimate(el));
+  }
+
+  // CountUp.js on KPI numbers — [data-countup] for plain integers, [data-countup-money] for £ values
+  if (window.countUp) {
+    document.querySelectorAll('[data-countup]').forEach(el => {
+      new countUp.CountUp(el, parseFloat(el.dataset.countup) || 0, { duration: 0.8, separator: ',' }).start();
+    });
+    document.querySelectorAll('[data-countup-money]').forEach(el => {
+      new countUp.CountUp(el, parseFloat(el.dataset.countupMoney) || 0, { duration: 0.8, separator: ',', decimalPlaces: 0, prefix: '£' }).start();
+    });
+  }
 });
 </script>
 <?php if (isset($extra_js)) echo $extra_js; ?>

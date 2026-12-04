@@ -152,8 +152,8 @@ require_once __DIR__ . '/../includes/header.php';
       <?php endif; ?>
     </span>
     <span class="d-flex gap-2 align-items-center">
-      <a href="../cron/sync-freeagent-transactions.php" target="_blank" class="btn btn-sm btn-outline-dark" onclick="return confirm('Run a sync now? This fetches new transactions since the last run.')">Sync Now</a>
-      <a href="../cron/sync-freeagent-transactions.php?deep=1" target="_blank" class="btn btn-sm btn-outline-secondary" onclick="return confirm('Run a deep 180-day consistency check? Slower — re-checks everything, not just new transactions.')">Deep Check</a>
+      <a href="../cron/sync-freeagent-transactions.php" target="_blank" class="btn btn-sm btn-outline-dark" data-confirm="Run a sync now? This fetches new transactions since the last run.">Sync Now</a>
+      <a href="../cron/sync-freeagent-transactions.php?deep=1" target="_blank" class="btn btn-sm btn-outline-secondary" data-confirm="Run a deep 180-day consistency check? Slower — re-checks everything, not just new transactions.">Deep Check</a>
     </span>
   </div>
 <?php endif; ?>
@@ -204,7 +204,7 @@ require_once __DIR__ . '/../includes/header.php';
               <form method="POST" class="d-flex gap-1 align-items-center">
                 <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                 <input type="hidden" name="tx_id" value="<?= (int)$r['id'] ?>">
-                <button type="submit" name="action" value="acknowledge" class="btn btn-sm btn-outline-dark py-0" style="font-size:.75rem;" onclick="return confirm('Acknowledge this as an expense/refund? It will move to Ignored.')">Acknowledge</button>
+                <button type="submit" name="action" value="acknowledge" class="btn btn-sm btn-outline-dark py-0" style="font-size:.75rem;" data-confirm="Acknowledge this as an expense/refund? It will move to Ignored.">Acknowledge</button>
               </form>
             <?php else: ?>
               <form method="POST" class="d-flex gap-1 align-items-center flex-wrap">
@@ -226,7 +226,7 @@ require_once __DIR__ . '/../includes/header.php';
                   </span>
                 <?php endif; ?>
                 <button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Match</button>
-                <button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" onclick="return confirm('Ignore this transaction? It won\'t be suggested again.')">Ignore</button>
+                <button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" data-confirm="Ignore this transaction? It won't be suggested again.">Ignore</button>
               </form>
             <?php endif; ?>
           </td>

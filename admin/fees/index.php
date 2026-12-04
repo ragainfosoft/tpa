@@ -3,6 +3,49 @@
 // TPA IMS — Fees Overview
 // =====================================================
 
+// ── AJAX: invoice list table (DataTables server-side) ──
+// Handled before header.php (which prints the full HTML document) so the
+// JSON response isn't preceded by markup.
+if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
+    require_once __DIR__ . '/../includes/auth.php';
+    require_once __DIR__ . '/../includes/functions.php';
+    startSecureSession();
+    requireLogin();
+    $db = getDB();
+
+    $fStatus = $_GET['status'] ?? '';
+    $search  = trim($_GET['q'] ?? '');
+    $where   = '1=1';
+    $params  = [];
+    if ($fStatus) { $where .= ' AND i.status = ?'; $params[] = $fStatus; }
+    if ($search)  { $where .= ' AND (CONCAT(s.first_name," ",s.last_name) LIKE ? OR i.invoice_number LIKE ?)'; $p = "%$search%"; $params = array_merge($params, [$p, $p]); }
+
+    require_once __DIR__ . '/../includes/datatable-helper.php';
+    handleDataTableRequest(
+        $db,
+        "SELECT i.id, i.invoice_number, i.period_label, i.amount_due, i.due_date, i.status,
+                CONCAT(s.first_name,' ',s.last_name) AS student_name
+         FROM invoices i JOIN students s ON i.student_id = s.id WHERE $where",
+        $params,
+        ['i.invoice_number', 'student_name', 'i.period_label', 'i.amount_due', 'i.due_date', 'i.status'],
+        function (array $inv): array {
+            return [
+                h($inv['invoice_number']),
+                h($inv['student_name']),
+                h($inv['period_label'] ?? '—'),
+                formatMoney($inv['amount_due']),
+                '<span class="' . ($inv['status'] === 'overdue' ? 'text-danger fw-700' : '') . '">' . formatDate($inv['due_date']) . '</span>',
+                invoiceStatusBadge($inv['status']),
+                '<div class="d-flex gap-1">'
+                    . '<a href="record-payment.php?invoice_id=' . (int) $inv['id'] . '" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;">Pay</a>'
+                    . '<a href="reminders.php?invoice_id=' . (int) $inv['id'] . '" class="btn btn-sm btn-outline-warning py-0 px-2" style="font-size:.75rem;"><i class="bi bi-bell"></i></a>'
+                    . '<a href="download-invoice.php?id=' . (int) $inv['id'] . '" target="_blank" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;" title="Download PDF"><i class="bi bi-file-earmark-pdf"></i></a>'
+                . '</div>',
+            ];
+        }
+    );
+}
+
 $page_title   = 'Fees Overview';
 $page_section = 'fees';
 require_once __DIR__ . '/../includes/header.php';
@@ -79,26 +122,10 @@ $centreStats = $db->query("
     ORDER BY total_due DESC
 ")->fetchAll();
 
-// Invoice list with filters
+// Invoice list filters — only used to pre-populate the filter bar; the table
+// itself is now fetched via AJAX (see the ajax branch above).
 $fStatus = $_GET['status'] ?? '';
 $search  = trim($_GET['q'] ?? '');
-$page    = max(1,(int)($_GET['page'] ?? 1));
-$perPage = 25;
-
-$where  = '1=1';
-$params = [];
-if ($fStatus) { $where .= ' AND i.status = ?'; $params[] = $fStatus; }
-if ($search)  { $where .= ' AND (CONCAT(s.first_name," ",s.last_name) LIKE ? OR i.invoice_number LIKE ?)'; $p = "%$search%"; $params = array_merge($params,[$p,$p]); }
-
-$total = $db->prepare("SELECT COUNT(*) FROM invoices i JOIN students s ON i.student_id = s.id WHERE $where");
-$total->execute($params); $total = (int)$total->fetchColumn();
-
-$offset   = ($page-1)*$perPage;
-$invoices = $db->prepare("SELECT i.*, CONCAT(s.first_name,' ',s.last_name) as student_name
-    FROM invoices i JOIN students s ON i.student_id = s.id
-    WHERE $where ORDER BY i.due_date DESC LIMIT $perPage OFFSET $offset");
-$invoices->execute($params);
-$invoices = $invoices->fetchAll();
 ?>
 
 <div class="page-header">
@@ -110,7 +137,7 @@ $invoices = $invoices->fetchAll();
       <?php if ($unmatchedBankTx > 0): ?><span class="badge bg-warning text-dark ms-1"><?= $unmatchedBankTx ?></span><?php endif; ?>
     </a>
     <a href="structures.php" class="btn btn-sm btn-outline-primary"><i class="bi bi-layers me-1"></i>Fee Structures</a>
-    <a href="../cron/process-recurring.php" class="btn btn-sm btn-outline-info" onclick="return confirm('Run automated invoice generation for all active plans?')"><i class="bi bi-gear-wide-connected me-1"></i>Run Auto-Gen</a>
+    <a href="../cron/process-recurring.php" class="btn btn-sm btn-outline-info" data-confirm="Run automated invoice generation for all active plans?"><i class="bi bi-gear-wide-connected me-1"></i>Run Auto-Gen</a>
   </div>
 </div>
 
@@ -149,17 +176,17 @@ $invoices = $invoices->fetchAll();
             <td class="text-muted"><?= h($p['notes'] ?? '—') ?></td>
             <td class="text-muted small"><?= formatDate($p['created_at'], true) ?></td>
             <td class="pe-3">
-              <form method="POST" class="d-inline" onsubmit="return confirm('Verify this BACS payment and mark invoice as paid?')">
+              <form method="POST" class="d-inline">
                 <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                 <input type="hidden" name="action" value="verify_bacs">
                 <input type="hidden" name="payment_id" value="<?= $p['id'] ?>">
-                <button class="btn btn-sm btn-success py-0 fw-700" style="font-size:.75rem;"><i class="bi bi-check-lg me-1"></i>Verify</button>
+                <button class="btn btn-sm btn-success py-0 fw-700" style="font-size:.75rem;" data-confirm="Verify this BACS payment and mark invoice as paid?"><i class="bi bi-check-lg me-1"></i>Verify</button>
               </form>
-              <form method="POST" class="d-inline ms-1" onsubmit="return confirm('Reject this claim? The payment record will be deleted.')">
+              <form method="POST" class="d-inline ms-1">
                 <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                 <input type="hidden" name="action" value="reject_bacs">
                 <input type="hidden" name="payment_id" value="<?= $p['id'] ?>">
-                <button class="btn btn-sm btn-outline-danger py-0" style="font-size:.75rem;"><i class="bi bi-x-lg me-1"></i>Reject</button>
+                <button class="btn btn-sm btn-outline-danger py-0" style="font-size:.75rem;" data-confirm="Reject this claim? The payment record will be deleted."><i class="bi bi-x-lg me-1"></i>Reject</button>
               </form>
             </td>
           </tr>
@@ -231,47 +258,25 @@ $invoices = $invoices->fetchAll();
 </div>
 <?php endif; ?>
 
-<!-- Filters -->
+<!-- Filters (live — table reloads via AJAX as you type/select, no page reload) -->
 <div class="stat-card mb-3">
-  <form method="GET" class="row g-2 align-items-end">
-    <div class="col-sm-5"><input type="search" name="q" class="form-control form-control-sm" placeholder="Search student or invoice number…" value="<?= h($search) ?>"></div>
+  <div class="row g-2 align-items-end">
+    <div class="col-sm-5"><input type="search" data-dt-filter="q" class="form-control form-control-sm" placeholder="Search student or invoice number…" value="<?= h($search) ?>"></div>
     <div class="col-sm-3">
-      <select name="status" class="form-select form-select-sm">
+      <select data-dt-filter="status" class="form-select form-select-sm">
         <option value="">All statuses</option>
         <?php foreach (['unpaid','paid','partial','overdue','cancelled'] as $s): ?><option value="<?= $s ?>" <?= $fStatus===$s?'selected':'' ?>><?= ucfirst($s) ?></option><?php endforeach; ?>
       </select>
     </div>
-    <div class="col-sm-auto"><button class="btn btn-sm btn-dark">Filter</button> <a href="index.php" class="btn btn-sm btn-outline-secondary">Clear</a></div>
-  </form>
+    <div class="col-sm-auto"><a href="index.php" class="btn btn-sm btn-outline-secondary">Clear</a></div>
+  </div>
 </div>
 
 <div class="tpa-table table-responsive mb-3">
-  <table class="table table-hover mb-0">
+  <table class="table table-hover mb-0 dt-table-ajax" data-ajax-url="?ajax=1" data-order-col="4" data-order-dir="desc">
     <thead><tr><th>Invoice #</th><th>Student</th><th>Period</th><th>Amount</th><th>Due</th><th>Status</th><th></th></tr></thead>
-    <tbody>
-      <?php foreach ($invoices as $inv): ?>
-        <tr>
-          <td class="fw-700 small"><?= h($inv['invoice_number']) ?></td>
-          <td class="fw-600"><?= h($inv['student_name']) ?></td>
-          <td class="small"><?= h($inv['period_label'] ?? '—') ?></td>
-          <td class="fw-700"><?= formatMoney($inv['amount_due']) ?></td>
-          <td class="small <?= $inv['status']==='overdue'?'text-danger fw-700':'' ?>"><?= formatDate($inv['due_date']) ?></td>
-          <td><?= invoiceStatusBadge($inv['status']) ?></td>
-          <td>
-            <div class="d-flex gap-1">
-              <a href="record-payment.php?invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;">Pay</a>
-              <a href="reminders.php?invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-outline-warning py-0 px-2" style="font-size:.75rem;"><i class="bi bi-bell"></i></a>
-              <a href="download-invoice.php?id=<?= $inv['id'] ?>" target="_blank" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;" title="Download PDF"><i class="bi bi-file-earmark-pdf"></i></a>
-            </div>
-          </td>
-        </tr>
-      <?php endforeach; ?>
-      <?php if (empty($invoices)): ?>
-        <tr><td colspan="7" class="text-center text-muted py-4">No invoices found.</td></tr>
-      <?php endif; ?>
-    </tbody>
+    <tbody></tbody>
   </table>
 </div>
-<?= paginate($total, $page, $perPage, '?q='.urlencode($search).'&status='.urlencode($fStatus)) ?>
 
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>

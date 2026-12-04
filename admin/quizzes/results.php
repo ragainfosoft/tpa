@@ -129,7 +129,7 @@ require_once __DIR__ . '/../includes/header.php';
           <td class="small text-muted"><?= round($a['time_taken_sec'] / 60) ?> mins</td>
           <td class="small text-muted"><?= date('d M Y, g:ia', strtotime($a['submitted_at'])) ?></td>
           <td class="text-end">
-            <a href="results.php?quiz_id=<?= $quizId ?>&delete_attempt=<?= $a['id'] ?>&csrf_token=<?= h(csrfToken()) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" onclick="return confirm('WARNING: This will permanently delete this student\'s attempt and allow them to take it again if limits apply. Continue?')" title="Delete Attempt"><i class="bi bi-trash"></i></a>
+            <a href="results.php?quiz_id=<?= $quizId ?>&delete_attempt=<?= $a['id'] ?>&csrf_token=<?= h(csrfToken()) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" data-confirm="WARNING: This will permanently delete this student's attempt and allow them to take it again if limits apply. Continue?" title="Delete Attempt"><i class="bi bi-trash"></i></a>
           </td>
         </tr>
         <?php endforeach; ?>

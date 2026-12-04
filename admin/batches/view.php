@@ -142,10 +142,10 @@ require_once __DIR__ . '/../includes/header.php';
               <td><?= h($s['year_group'] ?? '—') ?></td>
               <td class="small"><?= date('d M Y', strtotime($s['joined_date'] ?? 'now')) ?></td>
               <td class="text-end">
-                <form method="POST" class="d-inline" onsubmit="return confirm('Remove this student from the batch?')">
+                <form method="POST" class="d-inline">
                   <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                   <input type="hidden" name="remove_student" value="<?= $s['id'] ?>">
-                  <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2"><i class="bi bi-person-x"></i></button>
+                  <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" data-confirm="Remove this student from the batch?"><i class="bi bi-person-x"></i></button>
                 </form>
               </td>
             </tr>

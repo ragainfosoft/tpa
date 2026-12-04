@@ -67,6 +67,11 @@ $page_section = $page_section ?? '';
   <!-- DataTables -->
   <link rel="stylesheet" href="https://cdn.datatables.net/1.13.7/css/dataTables.bootstrap5.min.css">
   <!-- Chart.js (loaded in footer) -->
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Theme overrides (additive — loaded before the inline block below so existing rules still win on direct conflicts) -->
+  <link rel="stylesheet" href="<?= SITE_URL ?>/assets/css/admin-theme.css">
   <!-- Custom Admin CSS -->
   <style>
     :root {
@@ -225,28 +230,24 @@ $page_section = $page_section ?? '';
     <?php endforeach; ?>
   </div>
 
-  <!-- Box Music Academy Partner Link -->
-  <div style="margin:0 12px 12px;padding:10px 12px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.2);border-radius:10px;">
-    <a href="/boxmusic/index.php" target="_blank" style="display:flex;align-items:center;gap:8px;font-size:.75rem;color:rgba(255,255,255,.65);text-decoration:none;transition:color .2s;" onmouseover="this.style.color='#f59e0b'" onmouseout="this.style.color='rgba(255,255,255,.65)'">
-      <span style="font-size:1rem;">🎵</span>
-      <span style="font-weight:600;">Box Music Academy</span>
-      <i class="bi bi-arrow-up-right-square ms-auto" style="font-size:.65rem;"></i>
-    </a>
-  </div>
-
   <div class="sidebar-footer">
     <div class="fw-700 text-white mb-1"><?= h($currentUser['name'] ?? '') ?></div>
     <div><?= ucfirst(h($role)) ?></div>
   </div>
 </nav>
 
+<div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
 <!-- ── Topbar ─────────────────────────────────────────── -->
 <div id="topbar">
   <div class="d-flex align-items-center gap-3">
-    <button class="btn btn-sm btn-light d-lg-none" id="sidebarToggle"><i class="bi bi-list fs-5"></i></button>
+    <button class="btn btn-sm btn-light d-lg-none" id="sidebarToggle" aria-label="Toggle navigation"><i class="bi bi-list fs-5"></i></button>
     <nav aria-label="breadcrumb" class="d-none d-md-block">
       <ol class="breadcrumb mb-0 small">
         <li class="breadcrumb-item"><a href="<?= SITE_URL ?>/index.php" class="text-decoration-none">TPA Admin</a></li>
+        <?php foreach (($breadcrumbTrail ?? []) as $crumb): ?>
+          <li class="breadcrumb-item"><a href="<?= h($crumb['href']) ?>" class="text-decoration-none"><?= h($crumb['label']) ?></a></li>
+        <?php endforeach; ?>
         <?php if (!empty($page_title)): ?>
           <li class="breadcrumb-item active"><?= h($page_title) ?></li>
         <?php endif; ?>
@@ -258,15 +259,34 @@ $page_section = $page_section ?? '';
     <a href="<?= SITE_URL ?>/leads/add.php" class="btn btn-sm" style="background:var(--gold-pale);color:var(--navy);font-weight:700;border-radius:8px;" title="New Lead">
       <i class="bi bi-plus-lg me-1"></i><span class="d-none d-sm-inline">New Lead</span>
     </a>
-    <!-- Notifications placeholder -->
+    <!-- Notifications -->
+    <?php
+      $_notifItems = [];
+      if (!empty($_badgeCounts['leads']))     $_notifItems[] = ['count' => $_badgeCounts['leads'],     'label' => 'leads awaiting follow-up',  'href' => SITE_URL . '/leads/index.php'];
+      if (!empty($_badgeCounts['fees']))      $_notifItems[] = ['count' => $_badgeCounts['fees'],      'label' => 'overdue invoices',           'href' => SITE_URL . '/fees/index.php'];
+      if (!empty($_badgeCounts['reminders'])) $_notifItems[] = ['count' => $_badgeCounts['reminders'], 'label' => 'fee reminders due',          'href' => SITE_URL . '/reminders/index.php'];
+      if (!empty($_badgeCounts['unmatched'])) $_notifItems[] = ['count' => $_badgeCounts['unmatched'], 'label' => 'bank transfers to verify',   'href' => SITE_URL . '/payments/reconcile.php'];
+      $_notifTotal = array_sum(array_column($_notifItems, 'count'));
+    ?>
     <div class="dropdown">
-      <button class="btn btn-sm btn-light position-relative" data-bs-toggle="dropdown">
+      <button class="btn btn-sm btn-light position-relative" data-bs-toggle="dropdown" aria-label="Notifications">
         <i class="bi bi-bell"></i>
-        <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" id="notif-count" style="font-size:.55rem;display:none;"></span>
+        <?php if ($_notifTotal > 0): ?>
+          <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" style="font-size:.55rem;"><?= $_notifTotal ?></span>
+        <?php endif; ?>
       </button>
       <div class="dropdown-menu dropdown-menu-end p-3" style="min-width:300px;">
         <div class="fw-700 mb-2 small">Notifications</div>
-        <div id="notif-list" class="small text-muted">No new notifications</div>
+        <?php if (empty($_notifItems)): ?>
+          <div class="small text-muted">No new notifications</div>
+        <?php else: ?>
+          <?php foreach ($_notifItems as $n): ?>
+            <a href="<?= h($n['href']) ?>" class="d-flex align-items-center gap-2 text-decoration-none py-1">
+              <span class="badge bg-danger rounded-pill"><?= $n['count'] ?></span>
+              <span class="small text-dark"><?= h($n['label']) ?></span>
+            </a>
+          <?php endforeach; ?>
+        <?php endif; ?>
       </div>
     </div>
     <!-- User menu -->

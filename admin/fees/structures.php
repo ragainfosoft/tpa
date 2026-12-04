@@ -89,7 +89,7 @@ $structures = $db->query('SELECT * FROM fee_structures WHERE is_active=1 ORDER B
                 data-desc="<?= h($s['description'] ?? '') ?>">
                 <i class="bi bi-pencil"></i>
               </button>
-              <a href="?delete=<?= $s['id'] ?>&csrf_token=<?= h(csrfToken()) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" onclick="return confirm('Deactivate this structure?')"><i class="bi bi-trash"></i></a>
+              <a href="?delete=<?= $s['id'] ?>&csrf_token=<?= h(csrfToken()) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" data-confirm="Deactivate this structure?"><i class="bi bi-trash"></i></a>
             </td>
           </tr>
         <?php endforeach; ?>
