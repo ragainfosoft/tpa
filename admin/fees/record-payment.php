@@ -13,7 +13,9 @@ $invoiceId = (int)($_GET['invoice_id'] ?? $_GET['id'] ?? 0);
 $invoice   = null;
 
 if ($invoiceId) {
-    $stmt = $db->prepare('SELECT i.*, CONCAT(s.first_name," ",s.last_name) as student_name, s.id as student_id FROM invoices i JOIN students s ON s.id=i.student_id WHERE i.id=?');
+    $stmt = $db->prepare('SELECT i.*, CONCAT(s.first_name," ",s.last_name) as student_name, s.student_ref, s.id as student_id,
+                                 (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=i.id AND reconciled=1) AS paid
+                          FROM invoices i JOIN students s ON s.id=i.student_id WHERE i.id=?');
     $stmt->execute([$invoiceId]); $invoice = $stmt->fetch();
 }
 
@@ -40,7 +42,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
            ->execute([$invId, $inv['student_id'], $amount, $method, $payDate, $notes, currentUserId()]);
 
         // Update invoice status
-        $totalPaid = $db->prepare('SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?');
+        $totalPaid = $db->prepare('SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND reconciled=1');
         $totalPaid->execute([$invId]); $totalPaid = (float)$totalPaid->fetchColumn();
 
         if ($totalPaid >= $inv['amount_due']) {
@@ -59,7 +61,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$unpaidInvoices = $db->query("SELECT i.id, i.invoice_number, i.amount_due, i.status, CONCAT(s.first_name,' ',s.last_name) as student_name FROM invoices i JOIN students s ON s.id=i.student_id WHERE i.status IN ('unpaid','overdue','partial') ORDER BY i.due_date ASC LIMIT 100")->fetchAll();
+$unpaidInvoices = $db->query("SELECT i.id, i.invoice_number, i.amount_due, i.status, s.student_ref, CONCAT(s.first_name,' ',s.last_name) as student_name,
+        GREATEST(i.amount_due - (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=i.id AND reconciled=1), 0) AS balance
+    FROM invoices i JOIN students s ON s.id=i.student_id WHERE i.status IN ('unpaid','overdue','partial') ORDER BY i.due_date ASC LIMIT 500")->fetchAll();
 
 $page_title   = 'Record Payment';
 $page_section = 'fees';
@@ -88,8 +92,8 @@ require_once __DIR__ . '/../includes/header.php';
           <select id="invoicePicker" class="form-select" onchange="pickInvoice(this)">
             <option value="">Select invoice…</option>
             <?php foreach ($unpaidInvoices as $inv): ?>
-              <option value="<?= $inv['id'] ?>" data-amount="<?= $inv['amount_due'] ?>" <?= $inv['id']==$invoiceId?'selected':'' ?>>
-                <?= h($inv['invoice_number']) ?> — <?= h($inv['student_name']) ?> — £<?= number_format($inv['amount_due'],2) ?> (<?= ucfirst($inv['status']) ?>)
+              <option value="<?= $inv['id'] ?>" data-amount="<?= $inv['balance'] ?>" <?= $inv['id']==$invoiceId?'selected':'' ?>>
+                <?= h($inv['invoice_number']) ?> — <?= h($inv['student_ref']) ?> <?= h($inv['student_name']) ?> — £<?= number_format($inv['balance'],2) ?> left of £<?= number_format($inv['amount_due'],2) ?> (<?= ucfirst($inv['status']) ?>)
               </option>
             <?php endforeach; ?>
           </select>
@@ -98,7 +102,8 @@ require_once __DIR__ . '/../includes/header.php';
         <div class="col-sm-6">
           <label class="form-label fw-600 small">Amount Received (£) *</label>
           <input type="number" name="amount" id="amountField" class="form-control" step="0.01" min="0.01"
-                 value="<?= $invoice ? number_format($invoice['amount_due'],2,'.','') : '' ?>" required>
+                 value="<?= $invoice ? number_format(max(0, $invoice['amount_due'] - $invoice['paid']),2,'.','') : '' ?>" required>
+          <div class="form-text">Enter less than the balance for a part payment — the invoice becomes <strong>Partial</strong>.</div>
         </div>
         <div class="col-sm-6">
           <label class="form-label fw-600 small">Payment Method</label>
@@ -140,7 +145,10 @@ require_once __DIR__ . '/../includes/header.php';
       <table class="table table-sm table-borderless mb-0 small">
         <tr><td class="text-muted fw-600">Student</td><td><?= h($invoice['student_name']) ?></td></tr>
         <tr><td class="text-muted fw-600">Invoice</td><td><?= h($invoice['invoice_number']) ?></td></tr>
-        <tr><td class="text-muted fw-600">Amount Due</td><td class="fw-700 text-danger"><?= formatMoney($invoice['amount_due']) ?></td></tr>
+        <tr><td class="text-muted fw-600">Student ID</td><td><?= h($invoice['student_ref']) ?></td></tr>
+        <tr><td class="text-muted fw-600">Invoice Amount</td><td class="fw-700"><?= formatMoney($invoice['amount_due']) ?></td></tr>
+        <tr><td class="text-muted fw-600">Paid So Far</td><td class="text-success"><?= formatMoney($invoice['paid']) ?></td></tr>
+        <tr><td class="text-muted fw-600">Balance</td><td class="fw-700 text-danger"><?= formatMoney(max(0, $invoice['amount_due'] - $invoice['paid'])) ?></td></tr>
         <tr><td class="text-muted fw-600">Status</td><td><?= invoiceStatusBadge($invoice['status']) ?></td></tr>
         <tr><td class="text-muted fw-600">Period</td><td><?= h($invoice['period_label'] ?? '—') ?></td></tr>
       </table>

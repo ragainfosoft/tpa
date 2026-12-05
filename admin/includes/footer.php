@@ -146,8 +146,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const idCol = el.dataset.idCol !== undefined ? parseInt(el.dataset.idCol, 10) : null;
     const table = $t.DataTable({
       processing: true, serverSide: true, pageLength: 50, responsive: true,
+      // Built-in search box is never read server-side; pages use their own [data-dt-filter] inputs
+      searching: false,
       order: orderCol !== undefined ? [[parseInt(orderCol, 10), el.dataset.orderDir || 'asc']] : [],
-      columnDefs: idCol !== null ? [{ targets: idCol, visible: false, searchable: false }] : [],
+      columnDefs: [{ targets: 'no-sort', orderable: false }]
+        .concat(idCol !== null ? [{ targets: idCol, visible: false, searchable: false }] : []),
       ajax: {
         url: $t.data('ajax-url'),
         data: function (d) {
@@ -234,7 +237,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // form that should navigate to a genuinely separate full-page flow.
   document.addEventListener('submit', e => {
     const form = e.target;
-    if (form.tagName !== 'FORM' || form.method.toLowerCase() !== 'post') return;
+    // getAttribute, not form.method: a field named "method" shadows that property
+    if (form.tagName !== 'FORM' || (form.getAttribute('method') || '').toLowerCase() !== 'post') return;
     if (form.dataset.noAjax) return;
     const urlHolder = form.closest('[data-current-url]');
     if (!urlHolder) return;
