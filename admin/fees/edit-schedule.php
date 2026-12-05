@@ -3,12 +3,19 @@
 // TPA IMS — Handle Recurring Schedule Changes
 // =====================================================
 
+$isAjax = isset($_REQUEST['ajax']) && $_REQUEST['ajax'] === '1';
+
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 startSecureSession();
 requireRole(['admin']);
 
 $db = getDB();
+
+function scheduleActionFinish(bool $isAjax, bool $ok, string $redirect): never {
+    if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => $ok]); exit; }
+    header('Location: ' . $redirect); exit;
+}
 
 // --- Action: Delete ---
 if (isset($_GET['action']) && $_GET['action'] === 'delete') {
@@ -17,16 +24,16 @@ if (isset($_GET['action']) && $_GET['action'] === 'delete') {
     $studentId = (int)$_GET['student_id'];
     $db->prepare('UPDATE student_payment_schedules SET is_active=0 WHERE id=? AND student_id=?')->execute([$id, $studentId]);
     setFlash('success', 'Recurring plan stopped.');
-    header("Location: ../students/view.php?id=$studentId&tab=fees"); exit;
+    scheduleActionFinish($isAjax, true, "../students/view.php?id=$studentId&tab=fees");
 }
 
 // --- Action: Create ---
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $studentId = (int)$_POST['student_id'];
+    $studentId = (int)($_POST['student_id'] ?? 0);
     $amount    = (float)($_POST['amount'] ?? 0);
     $frequency = $_POST['frequency'] ?? 'monthly';
-    $nextDate  = $_POST['next_invoice_date'];
+    $nextDate  = $_POST['next_invoice_date'] ?? '';
     $method    = $_POST['payment_method'] ?? 'bacs';
     $auto      = isset($_POST['auto_generate']) ? 1 : 0;
 
@@ -39,10 +46,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $db->prepare('INSERT INTO student_payment_schedules (student_id, amount, frequency, start_date, next_invoice_date, payment_method, auto_generate) VALUES (?, ?, ?, CURDATE(), ?, ?, ?)')
            ->execute([$studentId, $amount, $frequency, $nextDate, $method, $auto]);
         setFlash('success', 'Recurring payment plan enabled.');
-    } else {
-        setFlash('danger', 'Please fill all required fields.');
+        scheduleActionFinish($isAjax, true, "../students/view.php?id=$studentId&tab=fees");
     }
-    header("Location: ../students/view.php?id=$studentId&tab=fees"); exit;
+
+    setFlash('danger', 'Please fill all required fields.');
+    scheduleActionFinish($isAjax, false, "../students/view.php?id=$studentId&tab=fees");
 }
 
 header('Location: ../index.php'); exit;

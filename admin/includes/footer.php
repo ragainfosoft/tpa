@@ -152,7 +152,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       },
       language: {
-        processing: '<div class="dt-skeleton-row"><div class="dt-skeleton-cell"></div><div class="dt-skeleton-cell"></div><div class="dt-skeleton-cell"></div></div>',
+        processing: '<div class="dt-processing-overlay"><div class="spinner-border spinner-border-sm" style="color:var(--navy);"></div><span>Loading…</span></div>',
         emptyTable: '<div class="empty-state"><i class="bi bi-inbox"></i><p>No records found</p></div>'
       },
       createdRow: function (row, data) {
@@ -208,19 +208,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // ── Generic AJAX form submission inside a row-click-to-modal modal ──
-  // Forms with no [action] (or action="edit.php..."/"add.php...") inside a
-  // modal that was opened via the row-click mechanism above are intercepted:
-  // submitted via fetch, then the modal content is reloaded from its
-  // data-current-url. Forms pointing elsewhere (fees/create-invoice.php,
-  // record-payment.php, etc.) are left to navigate normally — those are
-  // separate full-page flows by design.
+  // Any POST form inside a modal opened via the row-click mechanism above is
+  // intercepted by default: submitted via fetch, then the modal content is
+  // reloaded from its data-current-url. Opt out with data-no-ajax="1" for a
+  // form that should navigate to a genuinely separate full-page flow.
   document.addEventListener('submit', e => {
     const form = e.target;
     if (form.tagName !== 'FORM' || form.method.toLowerCase() !== 'post') return;
+    if (form.dataset.noAjax) return;
     const urlHolder = form.closest('[data-current-url]');
     if (!urlHolder) return;
     const action = form.getAttribute('action');
-    if (action && !/^(edit|add)\.php(\?|$)/.test(action)) return;
     e.preventDefault();
     const modalBody = urlHolder.querySelector('.modal-body');
     const reloadUrl = urlHolder.dataset.currentUrl;

@@ -109,7 +109,20 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .empty-state i { font-size: 2.25rem; display: block; margin-bottom: 10px; opacity: .5; }
 .empty-state p { margin: 0; font-size: .9rem; }
 
-/* ── AJAX table skeleton shimmer ── */
+/* ── AJAX table loading overlay ── */
+/* Override DataTables' default fixed 200px processing box so our overlay
+   can cover the full table instead of being clipped into a tiny centered
+   box — that mismatch was the "unprofessional" loading state. */
+.dataTables_wrapper { position: relative; }
+.dataTables_wrapper .dataTables_processing {
+  position: absolute; inset: 0; top: 0; left: 0; right: 0; bottom: 0;
+  width: auto !important; margin: 0 !important; padding: 0 !important;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255,255,255,.85); z-index: 2; border: none;
+}
+.dt-processing-overlay { display: flex; flex-direction: column; align-items: center; gap: 10px; color: #8898a0; font-size: .8rem; font-weight: 600; }
+
+/* ── AJAX table skeleton shimmer (used for empty-state-style row stubs) ── */
 .dt-skeleton-row { display: flex; gap: 10px; padding: 12px 14px; }
 .dt-skeleton-cell {
   height: 14px; border-radius: 4px; flex: 1;

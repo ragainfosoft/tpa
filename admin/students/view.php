@@ -315,7 +315,10 @@ $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status
           <div class="fw-700"><?= formatMoney($sch['amount']) ?> / <span class="text-lowercase"><?= str_replace('_', ' ', $sch['frequency']) ?></span></div>
           <div class="small text-muted">Next Invoice: <span class="fw-600 text-dark"><?= formatDate($sch['next_invoice_date']) ?></span> &middot; Method: <?= ucfirst($sch['payment_method']) ?></div>
         </div>
-        <a href="../fees/edit-schedule.php?action=delete&id=<?= $sch['id'] ?>&student_id=<?= $id ?>&csrf_token=<?= h(csrfToken()) ?>" class="btn btn-sm btn-link text-danger p-0" data-confirm="Stop this recurring payment plan?"><i class="bi bi-x-circle"></i> Stop</a>
+        <form method="POST" action="../fees/edit-schedule.php?action=delete&id=<?= $sch['id'] ?>&student_id=<?= $id ?>" class="m-0">
+          <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+          <button type="submit" class="btn btn-sm btn-link text-danger p-0" data-confirm="Stop this recurring payment plan?"><i class="bi bi-x-circle"></i> Stop</button>
+        </form>
       </div>
     <?php endforeach; ?>
   </div>
