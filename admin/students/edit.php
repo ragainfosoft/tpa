@@ -3,6 +3,8 @@
 // TPA IMS — Edit Student
 // =====================================================
 
+$isAjax = isset($_REQUEST['ajax']) && $_REQUEST['ajax'] === '1';
+
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 startSecureSession();
@@ -43,13 +45,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         logActivity('student_updated', "Student #$id updated");
         setFlash('success', 'Student profile updated.');
+        if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true]); exit; }
         header('Location: view.php?id=' . $id); exit;
+    } elseif ($isAjax) {
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => false, 'errors' => $errors]);
+        exit;
     }
 
     // Repopulate from POST on error
     $student = array_merge($student, $_POST);
     $parent  = array_merge($parent, $_POST);
 }
+
+if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true]); exit; }
 
 $page_title   = 'Edit Student';
 $page_section = 'students';

@@ -3,6 +3,8 @@
 // TPA IMS — Edit Lead
 // =====================================================
 
+$isAjax = isset($_REQUEST['ajax']) && $_REQUEST['ajax'] === '1';
+
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 startSecureSession();
@@ -39,10 +41,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
            ]);
         logActivity('lead_updated', "Lead #$id updated");
         setFlash('success', 'Lead updated successfully.');
+        if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true]); exit; }
         header('Location: view.php?id=' . $id); exit;
+    } elseif ($isAjax) {
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => false, 'errors' => $errors]);
+        exit;
     }
     $lead = array_merge($lead, $_POST);
 }
+
+if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true]); exit; }
 
 $staffList = $db->query('SELECT id,name FROM users WHERE role IN ("admin","staff","branch_manager") AND is_active=1 ORDER BY name')->fetchAll();
 require_once __DIR__ . '/../includes/helpers.php';

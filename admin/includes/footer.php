@@ -185,12 +185,61 @@ document.addEventListener('DOMContentLoaded', () => {
     const modalEl = document.querySelector(tbl.dataset.rowModal);
     if (!modalEl || !window.bootstrap) return;
     const body = modalEl.querySelector('.modal-body') || modalEl;
+    const url = tbl.dataset.rowModalUrl.replace('__ID__', row.dataset.id);
+    modalEl.dataset.currentUrl = url;
     body.innerHTML = '<div class="text-center py-5"><div class="spinner-border" style="color:var(--navy);"></div></div>';
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
-    fetch(tbl.dataset.rowModalUrl.replace('__ID__', row.dataset.id))
+    fetch(url)
       .then(r => r.text())
       .then(html => { body.innerHTML = html; })
       .catch(() => { body.innerHTML = '<div class="alert alert-danger m-3">Failed to load.</div>'; });
+  });
+
+  // ── Tab switching inside any AJAX-loaded profile partial (students/leads
+  // view.php) — delegated so it works whether the markup was rendered as a
+  // normal page or injected into a modal via innerHTML (inline <script> tags
+  // in fetched HTML never execute, so this can't live in the partial itself).
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('.js-profile-tab');
+    if (!btn) return;
+    const scope = btn.closest('.modal-body') || document;
+    scope.querySelectorAll('.js-profile-tab').forEach(b => b.classList.toggle('active', b === btn));
+    scope.querySelectorAll('.profile-tab-pane').forEach(p => p.classList.toggle('active', p.dataset.tab === btn.dataset.tab));
+  });
+
+  // ── Generic AJAX form submission inside a row-click-to-modal modal ──
+  // Forms with no [action] (or action="edit.php..."/"add.php...") inside a
+  // modal that was opened via the row-click mechanism above are intercepted:
+  // submitted via fetch, then the modal content is reloaded from its
+  // data-current-url. Forms pointing elsewhere (fees/create-invoice.php,
+  // record-payment.php, etc.) are left to navigate normally — those are
+  // separate full-page flows by design.
+  document.addEventListener('submit', e => {
+    const form = e.target;
+    if (form.tagName !== 'FORM' || form.method.toLowerCase() !== 'post') return;
+    const urlHolder = form.closest('[data-current-url]');
+    if (!urlHolder) return;
+    const action = form.getAttribute('action');
+    if (action && !/^(edit|add)\.php(\?|$)/.test(action)) return;
+    e.preventDefault();
+    const modalBody = urlHolder.querySelector('.modal-body');
+    const reloadUrl = urlHolder.dataset.currentUrl;
+    const submitUrl = action ? (action + (action.includes('?') ? '&' : '?') + 'ajax=1') : reloadUrl;
+    const fd = new FormData(form);
+    fd.append('ajax', '1');
+    fetch(submitUrl, { method: 'POST', body: fd })
+      .then(r => r.json().catch(() => ({})))
+      .then(data => {
+        if (data && data.redirect) { window.location.href = data.redirect; return null; }
+        if (data && data.ok === false) {
+          const msg = (data.errors || ['Please check the form and try again.']).join(' ');
+          if (window.showToast) showToast(msg, 'danger'); else alert(msg);
+          return null;
+        }
+        if (window.showToast) showToast('Saved.', 'success');
+        return fetch(reloadUrl).then(r => r.text()).then(html => { modalBody.innerHTML = html; });
+      })
+      .catch(() => { if (window.showToast) showToast('Something went wrong. Please try again.', 'danger'); });
   });
 
   // Auto-animate on plain filter-bar containers (non-table interactions)

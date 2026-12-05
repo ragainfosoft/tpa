@@ -101,6 +101,13 @@ $followups = $followups->fetchAll();
 $staffList = $db->query('SELECT id, name FROM users WHERE role IN ("admin","staff") AND is_active = 1 ORDER BY name')->fetchAll();
 
 $typeIcons = ['call'=>'telephone','whatsapp'=>'whatsapp','email'=>'envelope','visit'=>'building','assessment'=>'clipboard-check','other'=>'three-dots'];
+
+// Lookups for the inline Edit panel
+require_once __DIR__ . '/../includes/helpers.php';
+$branches    = getBranchNames(true);
+$programmes  = getProgrammes();
+$leadSources = getLeadSources();
+$yearGroups  = getYearGroups();
 ?>
 
 <div class="page-header">
@@ -122,7 +129,7 @@ $typeIcons = ['call'=>'telephone','whatsapp'=>'whatsapp','email'=>'envelope','vi
     <?php if ($lead['email']): ?>
       <a href="mailto:<?= h($lead['email']) ?>" class="btn btn-sm btn-outline-primary"><i class="bi bi-envelope me-1"></i>Email</a>
     <?php endif; ?>
-    <a href="edit.php?id=<?= $id ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-pencil me-1"></i>Edit</a>
+    <button type="button" class="btn btn-sm btn-outline-secondary js-profile-tab" data-tab="edit"><i class="bi bi-pencil me-1"></i>Edit</button>
     <?php if ($lead['status'] !== 'enrolled' && $lead['status'] !== 'assessment_booked'): ?>
       <button class="btn btn-sm btn-warning text-dark fw-700" data-bs-toggle="modal" data-bs-target="#assessModal">
         <i class="bi bi-clipboard-check me-1"></i>Book Assessment
@@ -171,6 +178,7 @@ $typeIcons = ['call'=>'telephone','whatsapp'=>'whatsapp','email'=>'envelope','vi
   </div>
 </div>
 
+<div class="profile-tab-pane active" data-tab="view">
 <div class="row g-4">
 
   <!-- Left: Lead info -->
@@ -327,31 +335,93 @@ $typeIcons = ['call'=>'telephone','whatsapp'=>'whatsapp','email'=>'envelope','vi
 
   </div>
 </div>
-
-<?php if ($isAjax): ?>
-<script>
-// When this partial is loaded inside the leads list's View modal, intercept
-// its forms so saving refreshes the modal in place instead of navigating away.
-(function () {
-  var modalBody = document.currentScript.closest('.modal-body');
-  if (!modalBody) return;
-  modalBody.querySelectorAll('form[method="POST"]').forEach(function (form) {
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      var fd = new FormData(form);
-      fd.append('ajax', '1');
-      fetch('view.php?id=<?= $id ?>&ajax=1', { method: 'POST', body: fd })
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (data.redirect) { window.location.href = data.redirect; return; }
-          return fetch('view.php?id=<?= $id ?>&ajax=1').then(function (r) { return r.text(); }).then(function (html) {
-            modalBody.innerHTML = html;
-          });
-        });
-    });
-  });
-})();
-</script>
-<?php endif; ?>
+</div>
+<!-- ── EDIT PANEL ── -->
+<div class="profile-tab-pane" data-tab="edit">
+<form method="POST" action="edit.php?id=<?= $id ?>" class="row g-4">
+  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+  <div class="col-lg-8">
+    <div class="stat-card mb-4">
+      <h6 class="fw-700 mb-4 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Parent / Guardian</h6>
+      <div class="row g-3">
+        <div class="col-sm-6"><label class="form-label fw-600 small">Full Name *</label><input type="text" name="name" class="form-control" value="<?= h($lead['name']) ?>" required></div>
+        <div class="col-sm-6"><label class="form-label fw-600 small">Email</label><input type="email" name="email" class="form-control" value="<?= h($lead['email'] ?? '') ?>"></div>
+        <div class="col-sm-6"><label class="form-label fw-600 small">Phone *</label><input type="tel" name="phone" class="form-control" value="<?= h($lead['phone'] ?? '') ?>"></div>
+        <div class="col-sm-6"><label class="form-label fw-600 small">WhatsApp</label><input type="tel" name="whatsapp" class="form-control" value="<?= h($lead['whatsapp'] ?? '') ?>"></div>
+        <div class="col-sm-4"><label class="form-label fw-600 small">Mother's Number</label><input type="tel" name="mother_phone" class="form-control" value="<?= h($lead['mother_phone'] ?? '') ?>"></div>
+        <div class="col-sm-4"><label class="form-label fw-600 small">Father's Number</label><input type="tel" name="father_phone" class="form-control" value="<?= h($lead['father_phone'] ?? '') ?>"></div>
+        <div class="col-sm-4"><label class="form-label fw-600 small">Caretaker / Emergency</label><input type="tel" name="emergency_phone" class="form-control" value="<?= h($lead['emergency_phone'] ?? '') ?>"></div>
+      </div>
+    </div>
+    <div class="stat-card mb-4">
+      <h6 class="fw-700 mb-4 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Child Details</h6>
+      <div class="row g-3">
+        <div class="col-sm-6"><label class="form-label fw-600 small">Child's Name</label><input type="text" name="child_name" class="form-control" value="<?= h($lead['child_name'] ?? '') ?>"></div>
+        <div class="col-sm-6">
+          <label class="form-label fw-600 small">Year Group</label>
+          <select name="child_year" class="form-select">
+            <option value="">Select…</option>
+            <?php foreach ($yearGroups as $yg): ?>
+              <option value="<?= h($yg) ?>" <?= ($lead['child_year']??'')===$yg?'selected':'' ?>><?= h($yg) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label fw-600 small">Course Interest</label>
+          <select name="course_interest" class="form-select">
+            <option value="">Select…</option>
+            <?php foreach ($programmes as $p): ?>
+              <option value="<?= h($p['name']) ?>" <?= ($lead['course_interest']??'')===$p['name']?'selected':'' ?>><?= h($p['name']) ?><?= $p['year_range'] ? ' ('.$p['year_range'].')' : '' ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label fw-600 small">Preferred Centre</label>
+          <select name="centre" class="form-select">
+            <?php foreach ($branches as $c): ?>
+              <option value="<?= h($c) ?>" <?= ($lead['centre']??'')===$c?'selected':'' ?>><?= h($c) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="stat-card">
+      <h6 class="fw-700 mb-4 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">CRM Details</h6>
+      <div class="row g-3">
+        <div class="col-sm-4">
+          <label class="form-label fw-600 small">Source</label>
+          <select name="source" class="form-select">
+            <?php foreach ($leadSources as $s): ?>
+              <option value="<?= h($s) ?>" <?= ($lead['source']??'')===$s?'selected':'' ?>><?= h($s) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-4">
+          <label class="form-label fw-600 small">Assign To</label>
+          <select name="assigned_to" class="form-select">
+            <option value="">Unassigned</option>
+            <?php foreach ($staffList as $s): ?>
+              <option value="<?= $s['id'] ?>" <?= ($lead['assigned_to']??0)==$s['id']?'selected':'' ?>><?= h($s['name']) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-4"><label class="form-label fw-600 small">Next Follow-Up</label><input type="date" name="next_followup_date" class="form-control" value="<?= h($lead['next_followup_date'] ?? '') ?>"></div>
+        <div class="col-12"><label class="form-label fw-600 small">Notes</label><textarea name="notes" class="form-control" rows="3"><?= h($lead['notes'] ?? '') ?></textarea></div>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-4">
+    <div class="stat-card" style="background:#f8f9ff;border:1px dashed #dee2e6;">
+      <h6 class="fw-700 mb-3"><i class="bi bi-info-circle text-primary me-2"></i>Lead Status</h6>
+      <div class="mb-2 small text-muted">Current status: <?= leadStatusBadge($lead['status']) ?></div>
+      <p class="small text-muted">Change status from the Details tab using the status dropdown.</p>
+      <button type="button" class="btn btn-sm btn-outline-secondary js-profile-tab" data-tab="view">Back to Details</button>
+    </div>
+  </div>
+  <div class="col-12">
+    <button type="submit" class="btn btn-dark"><i class="bi bi-save me-1"></i>Save Changes</button>
+  </div>
+</form>
+</div>
 
 <?php if (!$isAjax) require_once __DIR__ . '/../includes/footer.php'; ?>

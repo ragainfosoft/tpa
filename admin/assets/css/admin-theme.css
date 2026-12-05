@@ -136,3 +136,8 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 
 /* ── Breadcrumb spacing polish ── */
 .breadcrumb-item + .breadcrumb-item::before { color: #c3c9d1; }
+
+/* ── Profile tab panes (students/view.php, leads/view.php) — shared so the
+   generic .js-profile-tab delegation in footer.php works on both pages ── */
+.profile-tab-pane { display: none; }
+.profile-tab-pane.active { display: block; }

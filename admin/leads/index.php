@@ -402,9 +402,11 @@ document.querySelectorAll('.js-open-lead').forEach(card => {
   card.addEventListener('click', function () {
     const modalEl = document.getElementById('leadViewModal');
     const body = modalEl.querySelector('.modal-body');
+    const url = 'view.php?id=' + this.dataset.id + '&ajax=1';
+    modalEl.dataset.currentUrl = url;
     body.innerHTML = '<div class="text-center py-5"><div class="spinner-border" style="color:var(--navy);"></div></div>';
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
-    fetch('view.php?id=' + this.dataset.id + '&ajax=1').then(r => r.text()).then(html => { body.innerHTML = html; });
+    fetch(url).then(r => r.text()).then(html => { body.innerHTML = html; });
   });
 });
 

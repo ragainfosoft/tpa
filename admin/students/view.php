@@ -75,7 +75,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
 $page_title   = $student['full_name'];
 $page_section = 'students';
-if (!$isAjax) require_once __DIR__ . '/../includes/header.php';
+if (!$isAjax) {
+    require_once __DIR__ . '/../includes/header.php';
+} else {
+    require_once __DIR__ . '/../includes/helpers.php';
+}
 
 $tab = $_GET['tab'] ?? 'details';
 
@@ -150,7 +154,7 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
       <?php endif; ?>
     </div>
     <div class="ms-auto d-flex gap-2 flex-wrap">
-      <a href="edit.php?id=<?= $id ?>" class="btn btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.2);"><i class="bi bi-pencil me-1"></i>Edit</a>
+      <button type="button" class="btn btn-sm js-profile-tab" data-tab="edit" style="background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.2);"><i class="bi bi-pencil me-1"></i>Edit</button>
       <?php if ($parents && ($parents[0]['whatsapp'] ?: $parents[0]['phone'])): ?>
         <a href="<?= h(waLink($parents[0]['whatsapp'] ?: $parents[0]['phone'])) ?>" target="_blank" class="btn btn-sm btn-success"><i class="bi bi-whatsapp me-1"></i>WhatsApp</a>
       <?php endif; ?>
@@ -164,26 +168,12 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 <!-- Tabs -->
 <div class="d-flex gap-1 mb-4 p-1" style="background:#f1f5f9;border-radius:10px;width:fit-content;">
   <?php foreach (['details'=>'Details','attendance'=>'Attendance','fees'=>'Fees','results'=>'Results','parents'=>'Parents'] as $t=>$l): ?>
-    <button type="button" class="tab-btn js-student-tab <?= $tab===$t?'active':'' ?>" data-tab="<?= $t ?>"><?= $l ?></button>
+    <button type="button" class="tab-btn js-profile-tab <?= $tab===$t?'active':'' ?>" data-tab="<?= $t ?>"><?= $l ?></button>
   <?php endforeach; ?>
 </div>
-<script>
-(function(){
-  var scope = document.currentScript.closest('.modal-body') || document;
-  scope.querySelectorAll('.js-student-tab').forEach(function(btn){
-    btn.addEventListener('click', function(){
-      scope.querySelectorAll('.js-student-tab').forEach(function(b){ b.classList.remove('active'); });
-      btn.classList.add('active');
-      scope.querySelectorAll('.student-tab-pane').forEach(function(p){
-        p.classList.toggle('active', p.dataset.tab === btn.dataset.tab);
-      });
-    });
-  });
-})();
-</script>
 
 <!-- ── TAB: DETAILS ── -->
-<div class="tab-pane student-tab-pane <?= $tab==='details'?'active':'' ?>" data-tab="details">
+<div class="tab-pane profile-tab-pane <?= $tab==='details'?'active':'' ?>" data-tab="details">
 <div class="row g-4">
   <div class="col-lg-6">
     <div class="stat-card h-100">
@@ -262,7 +252,7 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 
 </div>
 <!-- ── TAB: ATTENDANCE ── -->
-<div class="tab-pane student-tab-pane <?= $tab==='attendance'?'active':'' ?>" data-tab="attendance">
+<div class="tab-pane profile-tab-pane <?= $tab==='attendance'?'active':'' ?>" data-tab="attendance">
 <div class="row g-4 mb-4">
   <div class="col-sm-3 text-center">
     <div class="stat-card">
@@ -298,7 +288,7 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 
 </div>
 <!-- ── TAB: FEES ── -->
-<div class="tab-pane student-tab-pane <?= $tab==='fees'?'active':'' ?>" data-tab="fees">
+<div class="tab-pane profile-tab-pane <?= $tab==='fees'?'active':'' ?>" data-tab="fees">
 <?php
 $totalDue  = array_sum(array_column(array_filter($invoices, fn($i) => $i['status']==='unpaid' || $i['status']==='overdue'), 'amount_due'));
 $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status']==='paid'), 'amount_due'));
@@ -351,7 +341,7 @@ $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status
 
 </div>
 <!-- ── TAB: RESULTS ── -->
-<div class="tab-pane student-tab-pane <?= $tab==='results'?'active':'' ?>" data-tab="results">
+<div class="tab-pane profile-tab-pane <?= $tab==='results'?'active':'' ?>" data-tab="results">
 <?php
 $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')) / count($results)) : null;
 ?>
@@ -383,7 +373,7 @@ $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')
 
 </div>
 <!-- ── TAB: PARENTS ── -->
-<div class="tab-pane student-tab-pane <?= $tab==='parents'?'active':'' ?>" data-tab="parents">
+<div class="tab-pane profile-tab-pane <?= $tab==='parents'?'active':'' ?>" data-tab="parents">
 <div class="row g-4">
   <?php foreach ($parents as $p): ?>
     <div class="col-lg-6">
@@ -436,6 +426,84 @@ $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')
   <?php if (empty($parents)): ?><div class="col-12"><div class="alert alert-info">No parent contacts on record.</div></div><?php endif; ?>
 </div>
 </div>
+<!-- ── TAB: EDIT ── -->
+<?php $editParent = $parents[0] ?? []; ?>
+<div class="tab-pane profile-tab-pane <?= $tab==='edit'?'active':'' ?>" data-tab="edit">
+<form method="POST" action="edit.php?id=<?= $id ?>" class="row g-4">
+  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+  <div class="col-lg-8">
+    <div class="stat-card mb-4">
+      <h6 class="fw-700 mb-4 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Student Information</h6>
+      <div class="row g-3">
+        <div class="col-sm-6"><label class="form-label fw-600 small">First Name *</label><input type="text" name="first_name" class="form-control" value="<?= h($student['first_name']) ?>" required></div>
+        <div class="col-sm-6"><label class="form-label fw-600 small">Last Name *</label><input type="text" name="last_name" class="form-control" value="<?= h($student['last_name']) ?>" required></div>
+        <div class="col-sm-4"><label class="form-label fw-600 small">Date of Birth</label><input type="date" name="dob" class="form-control" value="<?= h($student['dob'] ?? '') ?>"></div>
+        <div class="col-sm-4">
+          <label class="form-label fw-600 small">Year Group</label>
+          <select name="year_group" class="form-select">
+            <option value="">Select…</option>
+            <?php foreach (getYearGroups() as $yg): ?>
+              <option value="<?= h($yg) ?>" <?= ($student['year_group']??'')===$yg?'selected':'' ?>><?= h($yg) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-4">
+          <label class="form-label fw-600 small">Gender</label>
+          <select name="gender" class="form-select">
+            <option value="">Select…</option>
+            <?php foreach (['Male','Female','Other','Prefer not to say'] as $g): ?>
+              <option value="<?= $g ?>" <?= ($student['gender']??'')===$g?'selected':'' ?>><?= $g ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-6"><label class="form-label fw-600 small">School</label><input type="text" name="school" class="form-control" value="<?= h($student['school'] ?? '') ?>"></div>
+        <div class="col-sm-3">
+          <label class="form-label fw-600 small">Centre</label>
+          <select name="centre" class="form-select">
+            <option value="">Select…</option>
+            <?php foreach (getBranchNames(false) as $c): ?>
+              <option value="<?= h($c) ?>" <?= ($student['centre']??'')===$c?'selected':'' ?>><?= h($c) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-3">
+          <label class="form-label fw-600 small">Status</label>
+          <select name="status" class="form-select">
+            <?php foreach (['active','inactive','suspended','left'] as $st): ?>
+              <option value="<?= $st ?>" <?= ($student['status']??'')===$st?'selected':'' ?>><?= ucfirst($st) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-sm-4"><label class="form-label fw-600 small">Join Date</label><input type="date" name="join_date" class="form-control" value="<?= h($student['join_date'] ?? '') ?>"></div>
+        <div class="col-12"><label class="form-label fw-600 small">Notes</label><textarea name="notes" class="form-control" rows="2"><?= h($student['notes'] ?? '') ?></textarea></div>
+        <div class="col-12"><label class="form-label fw-600 small">Medical / SEN Notes</label><textarea name="medical_notes" class="form-control" rows="2"><?= h($student['medical_notes'] ?? '') ?></textarea></div>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-4">
+    <div class="stat-card">
+      <h6 class="fw-700 mb-4 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Primary Parent / Guardian</h6>
+      <div class="row g-3">
+        <div class="col-12"><label class="form-label fw-600 small">Full Name</label><input type="text" name="parent_name" class="form-control" value="<?= h($editParent['parent_name'] ?? '') ?>"></div>
+        <div class="col-12">
+          <label class="form-label fw-600 small">Relationship</label>
+          <select name="parent_relationship" class="form-select">
+            <?php foreach (['Mother','Father','Guardian','Other'] as $r): ?>
+              <option value="<?= $r ?>" <?= ($editParent['relationship']??'')===$r?'selected':'' ?>><?= $r ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="col-12"><label class="form-label fw-600 small">Email</label><input type="email" name="parent_email" class="form-control" value="<?= h($editParent['email'] ?? '') ?>"></div>
+        <div class="col-12"><label class="form-label fw-600 small">Phone</label><input type="tel" name="parent_phone" class="form-control" value="<?= h($editParent['phone'] ?? '') ?>"></div>
+        <div class="col-12"><label class="form-label fw-600 small">WhatsApp</label><input type="tel" name="parent_whatsapp" class="form-control" value="<?= h($editParent['whatsapp'] ?? '') ?>"></div>
+      </div>
+    </div>
+  </div>
+  <div class="col-12">
+    <button type="submit" class="btn btn-dark"><i class="bi bi-save me-1"></i>Save Changes</button>
+  </div>
+</form>
+</div>
 
 <!-- Student Account Modal -->
 <div class="modal fade" id="studentAccountModal" tabindex="-1">
@@ -470,29 +538,8 @@ $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')
 
 <?php
 require_once __DIR__ . '/includes/recurring_modal.php';
-if ($isAjax): ?>
-<script>
-// When this partial is loaded inside the students list's View modal, intercept
-// its top-level forms so saving refreshes the modal in place instead of
-// navigating away. Forms that go to other pages (fees/edit-schedule.php,
-// create-invoice.php, record-payment.php) are left alone — those need their
-// own full-page flow.
-(function () {
-  var modalBody = document.currentScript.closest('.modal-body');
-  if (!modalBody) return;
-  modalBody.querySelectorAll('form[method="POST"]:not([action])').forEach(function (form) {
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      var fd = new FormData(form);
-      fd.append('ajax', '1');
-      fetch('view.php?id=<?= $id ?>&ajax=1', { method: 'POST', body: fd })
-        .then(function () {
-          return fetch('view.php?id=<?= $id ?>&ajax=1').then(function (r) { return r.text(); });
-        })
-        .then(function (html) { modalBody.innerHTML = html; });
-    });
-  });
-})();
-</script>
-<?php endif; ?>
-<?php if (!$isAjax) require_once __DIR__ . '/../includes/footer.php'; ?>
+// Tab switching and form interception (status change, create account, edit)
+// are handled by the shared delegated handlers in includes/footer.php — they
+// work whether this partial is rendered as a normal page or injected into a
+// modal via innerHTML (inline <script> tags in fetched HTML never execute).
+if (!$isAjax) require_once __DIR__ . '/../includes/footer.php'; ?>
