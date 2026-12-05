@@ -144,6 +144,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const table = $t.DataTable({
       processing: true, serverSide: true, pageLength: 50, responsive: true,
       order: orderCol !== undefined ? [[parseInt(orderCol, 10), el.dataset.orderDir || 'asc']] : [],
+      columnDefs: idCol !== null ? [{ targets: idCol, visible: false, searchable: false }] : [],
       ajax: {
         url: $t.data('ajax-url'),
         data: function (d) {
