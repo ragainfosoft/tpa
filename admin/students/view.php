@@ -334,7 +334,17 @@ $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status
           <td class="fw-700"><?= formatMoney($inv['amount_due']) ?></td>
           <td class="small <?= $inv['status']==='overdue'?'text-danger fw-700':'' ?>"><?= formatDate($inv['due_date']) ?></td>
           <td><?= invoiceStatusBadge($inv['status']) ?></td>
-          <td><a href="../fees/record-payment.php?invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;">Pay</a></td>
+          <td class="text-nowrap">
+            <a href="../fees/record-payment.php?invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;">Pay</a>
+            <?php if (!in_array($inv['status'], ['paid', 'partial'], true)): ?>
+              <form method="POST" action="../fees/delete-invoice.php" class="d-inline m-0">
+                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                <input type="hidden" name="id" value="<?= (int) $inv['id'] ?>">
+                <input type="hidden" name="redirect" value="../students/view.php?id=<?= (int) $id ?>">
+                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" style="font-size:.75rem;" title="Delete invoice" data-confirm="Delete invoice <?= h($inv['invoice_number']) ?>? This cannot be undone."><i class="bi bi-trash"></i></button>
+              </form>
+            <?php endif; ?>
+          </td>
         </tr>
       <?php endforeach; ?>
       <?php if (empty($invoices)): ?><tr><td colspan="6" class="text-center text-muted py-4">No invoices yet.</td></tr><?php endif; ?>

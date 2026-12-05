@@ -23,6 +23,8 @@ $isCli = php_sapi_name() === 'cli';
 if (!$isCli) {
     startSecureSession();
     requireRole(['admin']);
+    // Release the session lock so other admin pages stay usable while this runs
+    session_write_close();
 }
 
 $db      = getDB();
@@ -50,6 +52,22 @@ $schedules = $schedules->fetchAll();
 $wa = new WhatsAppService();
 
 foreach ($schedules as $sch) {
+    // Atomically claim this billing period: only the run that actually advances
+    // next_invoice_date gets to create the invoice, so overlapping runs (cron +
+    // "Run Auto-Gen", or a double click) can never produce duplicates.
+    $nextDate = calculateNextDate($sch['next_invoice_date'], $sch['frequency']);
+    $claim = $db->prepare('UPDATE student_payment_schedules SET next_invoice_date = ? WHERE id = ? AND next_invoice_date = ?');
+    $claim->execute([$nextDate, $sch['id'], $sch['next_invoice_date']]);
+    if ($claim->rowCount() !== 1) continue;
+
+    // Period already billed by an earlier run that died before advancing the date
+    $already = $db->prepare('SELECT invoice_number FROM invoices WHERE schedule_id = ? AND due_date = ? LIMIT 1');
+    $already->execute([$sch['id'], $sch['next_invoice_date']]);
+    if ($existing = $already->fetchColumn()) {
+        echo "  Skipped {$sch['student_name']} — $existing already covers {$sch['next_invoice_date']}\n";
+        continue;
+    }
+
     $invoiceNum = generateInvoiceNumber();
     $dueDate    = $sch['next_invoice_date'];
     $amount     = (float) $sch['amount'];
@@ -96,11 +114,6 @@ foreach ($schedules as $sch) {
             EmailService::sendInvoiceCreated($sch['email'], $sch['parent_name'], $sch['student_name'], formatMoney($amountDue), $dueDate, $invoiceNum, $periodLabel, '', $sch['parent_id']);
         }
     }
-
-    // Calculate next invoice date
-    $nextDate = calculateNextDate($sch['next_invoice_date'], $sch['frequency']);
-    $db->prepare('UPDATE student_payment_schedules SET next_invoice_date = ? WHERE id = ?')
-       ->execute([$nextDate, $sch['id']]);
 }
 
 // Mark unpaid invoices past due date as overdue

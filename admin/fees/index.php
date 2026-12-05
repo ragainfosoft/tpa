@@ -40,6 +40,13 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                     . '<a href="record-payment.php?invoice_id=' . (int) $inv['id'] . '" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;">Pay</a>'
                     . '<a href="reminders.php?invoice_id=' . (int) $inv['id'] . '" class="btn btn-sm btn-outline-warning py-0 px-2" style="font-size:.75rem;"><i class="bi bi-bell"></i></a>'
                     . '<a href="download-invoice.php?id=' . (int) $inv['id'] . '" target="_blank" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;" title="Download PDF"><i class="bi bi-file-earmark-pdf"></i></a>'
+                    . (!in_array($inv['status'], ['paid', 'partial'], true)
+                        ? '<form method="POST" action="delete-invoice.php" class="d-inline" data-no-ajax="1">'
+                            . '<input type="hidden" name="csrf_token" value="' . h(csrfToken()) . '">'
+                            . '<input type="hidden" name="id" value="' . (int) $inv['id'] . '">'
+                            . '<button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" style="font-size:.75rem;" title="Delete invoice" data-confirm="Delete invoice ' . h($inv['invoice_number']) . '? This cannot be undone."><i class="bi bi-trash"></i></button>'
+                          . '</form>'
+                        : '')
                 . '</div>',
             ];
         }

@@ -102,15 +102,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const okBtn  = document.getElementById('confirm-modal-ok');
   let pendingEl = null;
 
-  document.querySelectorAll('[data-confirm]').forEach(el => {
-    el.addEventListener('click', function (e) {
-      if (this.dataset.confirmed === '1') return; // already approved, let it through
-      e.preventDefault();
-      pendingEl = this;
-      textEl.textContent = this.dataset.confirm;
-      modal.show();
-    });
-  });
+  // Delegated so it also covers AJAX-loaded table rows and modal partials
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-confirm]');
+    if (!el) return;
+    if (el.dataset.confirmed === '1') { delete el.dataset.confirmed; return; }
+    e.preventDefault();
+    e.stopPropagation();
+    pendingEl = el;
+    textEl.textContent = el.dataset.confirm;
+    modal.show();
+  }, true);
 
   okBtn?.addEventListener('click', () => {
     modal.hide();
@@ -123,6 +125,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       pendingEl.click();
     }
+    delete pendingEl.dataset.confirmed;
     pendingEl = null;
   });
 });
