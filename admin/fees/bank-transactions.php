@@ -66,6 +66,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
     handleDataTableRequest(
         $db,
         "SELECT bt.*, si.invoice_number AS suggested_invoice_number, si.amount_due AS suggested_amount_due,
+                ss.id AS suggested_student_id, ss.student_ref AS suggested_student_ref,
                 CONCAT(ss.first_name,' ',ss.last_name) AS suggested_student_name,
                 mi.invoice_number AS matched_invoice_number
          FROM bank_transactions bt
@@ -99,33 +100,61 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
             ];
 
             if ($filter === 'unmatched') {
+                static $allStudents = null;
+                if ($allStudents === null) {
+                    $allStudents = $db->query("
+                        SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name
+                        FROM students WHERE status = 'active' ORDER BY first_name, last_name
+                    ")->fetchAll();
+                }
                 static $openInvoices = null;
                 if ($openInvoices === null) {
                     $openInvoices = $db->query("
-                        SELECT i.id, i.invoice_number, i.amount_due, CONCAT(s.first_name,' ',s.last_name) AS student_name
-                        FROM invoices i JOIN students s ON s.id = i.student_id
+                        SELECT i.id, i.invoice_number, i.amount_due, i.student_id
+                        FROM invoices i
                         WHERE i.status IN ('unpaid','overdue','partial')
                         ORDER BY i.due_date ASC
                     ")->fetchAll();
                 }
-                $options = '<option value="">Select invoice…</option>';
-                foreach ($openInvoices as $inv) {
-                    $sel = $inv['id'] == $r['suggested_invoice_id'] ? 'selected' : '';
-                    $options .= '<option value="' . $inv['id'] . '" ' . $sel . '>' . h($inv['invoice_number']) . ' — ' . h($inv['student_name']) . ' — ' . formatMoney($inv['amount_due']) . '</option>';
+
+                $guessedStudentId = $r['suggested_student_id'] ?: null;
+
+                $studentOptions = '<option value="">Select student…</option>';
+                foreach ($allStudents as $s) {
+                    $sel = $guessedStudentId && (int) $s['id'] === (int) $guessedStudentId ? 'selected' : '';
+                    $studentOptions .= '<option value="' . $s['id'] . '" ' . $sel . '>' . h($s['student_ref']) . ' — ' . h($s['name']) . '</option>';
                 }
+
+                $invoiceOptions = '<option value="">Select invoice…</option>';
+                foreach ($openInvoices as $inv) {
+                    $belongsToGuessed = $guessedStudentId && (int) $inv['student_id'] === (int) $guessedStudentId;
+                    $sel       = $inv['id'] == $r['suggested_invoice_id'] ? 'selected' : '';
+                    $isVisible = $belongsToGuessed;
+                    $hiddenAttrs = $isVisible ? '' : 'hidden style="display:none"';
+                    $invoiceOptions .= '<option value="' . $inv['id'] . '" data-student="' . $inv['student_id'] . '" ' . $sel . ' ' . $hiddenAttrs . '>'
+                        . h($inv['invoice_number']) . ' — ' . formatMoney($inv['amount_due']) . '</option>';
+                }
+
+                // "Remember payer" defaults to just the payer's name — the first
+                // segment of the bank description, before the first "//" — so a
+                // future transfer matches on name alone even if the description's
+                // other segments (child name, month, etc.) vary between payments.
+                $payerName = trim(explode('//', (string) ($r['description'] ?? ''))[0]);
+
                 $rememberBlock = '';
                 if (!$r['suggested_invoice_id'] || !in_array($r['match_confidence'], ['reference', 'student_ref'], true)) {
-                    $rememberBlock = '<span class="small text-muted d-flex align-items-center gap-1" title="Save this payer\'s description so future transfers match automatically without a reference">'
+                    $rememberBlock = '<span class="small text-muted d-flex align-items-center gap-1 w-100 mt-1" title="Save this payer\'s name so future transfers match automatically without a reference">'
                         . '<input type="checkbox" name="remember_payer" value="1" id="remember-' . (int) $r['id'] . '" class="form-check-input mt-0">'
                         . '<label for="remember-' . (int) $r['id'] . '" class="form-check-label mb-0">Remember payer</label>'
-                        . '<input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:140px;" placeholder="e.g. part of name" value="' . h($r['description'] ?? '') . '"></span>';
+                        . '<input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:160px;" placeholder="payer name" value="' . h($payerName) . '"></span>';
                 }
-                $row[] = '<form method="POST" class="d-flex gap-1 align-items-center flex-wrap">'
+                $row[] = '<form method="POST" class="d-flex gap-1 align-items-center flex-wrap" data-no-ajax="1">'
                     . '<input type="hidden" name="csrf_token" value="' . h(csrfToken()) . '">'
                     . '<input type="hidden" name="tx_id" value="' . (int) $r['id'] . '">'
-                    . '<select name="invoice_id" class="form-select form-select-sm" style="width:auto;max-width:220px;">' . $options . '</select>'
+                    . '<select name="student_id" class="form-select form-select-sm js-bank-student-select" style="width:auto;max-width:200px;">' . $studentOptions . '</select>'
+                    . '<select name="invoice_id" class="form-select form-select-sm js-bank-invoice-select" style="width:auto;max-width:200px;">' . $invoiceOptions . '</select>'
                     . $rememberBlock
-                    . '<button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Match</button>'
+                    . '<button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Mark Paid</button>'
                     . '<button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" data-confirm="Ignore this transaction? It won\'t be suggested again.">Ignore</button>'
                     . '</form>';
             }
@@ -377,6 +406,26 @@ function applyBankTxFilters() {
   }
   window.location.search = params.toString();
 }
+
+// Student → Invoice cascade on the "Needs Review" tab. Every invoice option
+// across every row already carries data-student; picking a student just
+// shows that student's invoices and hides the rest (both the `hidden`
+// attribute and an inline display:none, for broad browser support).
+document.addEventListener('change', e => {
+  const sel = e.target.closest('.js-bank-student-select');
+  if (!sel) return;
+  const form = sel.closest('form');
+  const invSel = form.querySelector('.js-bank-invoice-select');
+  if (!invSel) return;
+  const studentId = sel.value;
+  [...invSel.options].forEach(opt => {
+    if (!opt.value) return; // keep the placeholder option as-is
+    const show = studentId !== '' && opt.dataset.student === studentId;
+    opt.hidden = !show;
+    opt.style.display = show ? '' : 'none';
+  });
+  invSel.value = '';
+});
 </script>
 JS;
 require_once __DIR__ . '/../includes/footer.php';

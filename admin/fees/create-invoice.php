@@ -81,7 +81,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </div>
         <div class="col-sm-6">
           <label class="form-label fw-600 small">Due Date <span class="text-danger">*</span></label>
-          <input type="date" name="due_date" class="form-control" value="<?= h($_POST['due_date'] ?? date('Y-m-d', strtotime('+7 days'))) ?>" required>
+          <input type="date" name="due_date" class="form-control" value="<?= h($_POST['due_date'] ?? date('Y-m-d', strtotime('+10 days'))) ?>" required>
         </div>
         <div class="col-12">
           <label class="form-label fw-600 small">Notes</label>

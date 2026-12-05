@@ -131,7 +131,7 @@ $yearGroups  = getYearGroups();
     <?php endif; ?>
     <button type="button" class="btn btn-sm btn-outline-secondary js-profile-tab" data-tab="edit"><i class="bi bi-pencil me-1"></i>Edit</button>
     <?php if ($lead['status'] !== 'enrolled' && $lead['status'] !== 'assessment_booked'): ?>
-      <button class="btn btn-sm btn-warning text-dark fw-700" data-bs-toggle="modal" data-bs-target="#assessModal">
+      <button class="btn btn-sm btn-warning text-dark fw-700" data-js-modal-target="#assessModal">
         <i class="bi bi-clipboard-check me-1"></i>Book Assessment
       </button>
     <?php endif; ?>

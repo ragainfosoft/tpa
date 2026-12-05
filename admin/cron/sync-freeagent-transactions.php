@@ -157,12 +157,14 @@ $insert = $db->prepare('INSERT INTO bank_transactions
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON DUPLICATE KEY UPDATE description = VALUES(description), unexplained_amount = VALUES(unexplained_amount), raw_json = VALUES(raw_json), updated_at = NOW()');
 
-$exists = $db->prepare('SELECT id FROM bank_transactions WHERE freeagent_url = ?');
+$exists = $db->prepare('SELECT id, status FROM bank_transactions WHERE freeagent_url = ?');
+$updateSuggestion = $db->prepare('UPDATE bank_transactions SET suggested_invoice_id = ?, match_confidence = ? WHERE freeagent_url = ?');
 
 foreach ($transactions as $tx) {
     $amount = (float) ($tx['amount'] ?? 0);
     $exists->execute([$tx['url']]);
-    $alreadyKnown = (bool) $exists->fetchColumn();
+    $existingRow = $exists->fetch();
+    $alreadyKnown = (bool) $existingRow;
     $description = $tx['description'] ?? '';
 
     if ($amount <= 0) {
@@ -179,25 +181,43 @@ foreach ($transactions as $tx) {
         continue;
     }
 
-    $match = $alreadyKnown ? null : findMatch($description, $amount, $students, $parentNameToStudents, $payerMappings);
+    // A transaction staff haven't actioned yet (still 'unmatched') is re-run
+    // through the matcher every sync — not just once on first import — so a
+    // matching-logic fix (e.g. a regex correction) or a newly learned payer
+    // pattern retroactively resolves transactions that were stuck unmatched,
+    // instead of only ever helping transactions imported after the fix.
+    // Transactions staff have already matched/ignored are never re-touched.
+    $needsMatch = !$alreadyKnown || $existingRow['status'] === 'unmatched';
+    $match = $needsMatch ? findMatch($description, $amount, $students, $parentNameToStudents, $payerMappings) : null;
 
-    $insert->execute([
-        $tx['url'],
-        $tx['bank_account'] ?? $bankAccountUrl,
-        $tx['transaction_id'] ?? null,
-        $tx['dated_on'] ?? date('Y-m-d'),
-        $amount,
-        $description,
-        (float) ($tx['unexplained_amount'] ?? 0),
-        ($match && $match['auto']) ? 'matched' : 'unmatched',
-        $match['invoice']['id'] ?? null,
-        $match['confidence'] ?? null,
-        ($match && $match['auto']) ? ($match['invoice']['id'] ?? null) : null,
-        null, // matched_payment_id filled in below once the payment row exists
-        ($match && $match['auto']) ? date('Y-m-d H:i:s') : null,
-        json_encode($tx),
-    ]);
-    $staged++;
+    if (!$alreadyKnown) {
+        $insert->execute([
+            $tx['url'],
+            $tx['bank_account'] ?? $bankAccountUrl,
+            $tx['transaction_id'] ?? null,
+            $tx['dated_on'] ?? date('Y-m-d'),
+            $amount,
+            $description,
+            (float) ($tx['unexplained_amount'] ?? 0),
+            ($match && $match['auto']) ? 'matched' : 'unmatched',
+            $match['invoice']['id'] ?? null,
+            $match['confidence'] ?? null,
+            ($match && $match['auto']) ? ($match['invoice']['id'] ?? null) : null,
+            null, // matched_payment_id filled in below once the payment row exists
+            ($match && $match['auto']) ? date('Y-m-d H:i:s') : null,
+            json_encode($tx),
+        ]);
+        $staged++;
+    } elseif ($needsMatch && $match && $match['auto']) {
+        // Promote a previously-unmatched transaction straight to matched.
+        $db->prepare("UPDATE bank_transactions SET status = 'matched', suggested_invoice_id = ?, match_confidence = ?, matched_invoice_id = ?, matched_at = NOW() WHERE freeagent_url = ?")
+           ->execute([$match['invoice']['id'] ?? null, $match['confidence'], $match['invoice']['id'] ?? null, $tx['url']]);
+    } elseif ($needsMatch && $match) {
+        // Still not confident enough to auto-apply, but refresh the suggestion
+        // shown to staff (e.g. the student dropdown's default) with the
+        // corrected match.
+        $updateSuggestion->execute([$match['invoice']['id'] ?? null, $match['confidence'], $tx['url']]);
+    }
 
     if ($match && $match['auto']) {
         $paymentId = applyMatchedPayment($db, $match, $amount, $tx);
@@ -249,7 +269,11 @@ echo "[" . date('Y-m-d H:i:s') . "] Done. Staged $staged, auto-matched $autoMatc
  * "Student idTPA-0070". Returns null when no such pattern is present.
  */
 function extractStudentRefNumber(string $description): ?int {
-    if (preg_match('/(?:^|[^a-zA-Z0-9]|id)TPA[\s-]*(\d+)\b/i', $description, $m)) {
+    // No trailing \b — a digit run immediately followed by a letter (e.g.
+    // "TPA2733ENISA", "TPA-0098-OCT") has no word boundary right after the
+    // digits, since digit and letter are both word characters; \d+ already
+    // stops cleanly at the first non-digit, so the boundary isn't needed.
+    if (preg_match('/(?:^|[^a-zA-Z0-9]|id)TPA[\s-]*(\d+)/i', $description, $m)) {
         return (int) $m[1];
     }
     return null;

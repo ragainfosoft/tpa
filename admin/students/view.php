@@ -194,7 +194,7 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
             <div class="info-value">
               <?= h($val) ?>
               <?php if ($label === 'Portal Account' && !$student['user_id']): ?>
-                <button class="btn btn-sm btn-link p-0 ms-2" style="font-size:.7rem;" data-bs-toggle="modal" data-bs-target="#studentAccountModal">Create Account</button>
+                <button class="btn btn-sm btn-link p-0 ms-2" style="font-size:.7rem;" data-js-modal-target="#studentAccountModal">Create Account</button>
               <?php endif; ?>
             </div>
           </div>
@@ -301,7 +301,7 @@ $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status
 <div class="d-flex gap-2 mb-3 align-items-center justify-content-between">
   <div class="d-flex gap-2">
     <a href="../fees/create-invoice.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
-    <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#recurringModal"><i class="bi bi-arrow-repeat me-1"></i>Setup Recurring</button>
+    <button class="btn btn-sm btn-outline-primary" data-js-modal-target="#recurringModal"><i class="bi bi-arrow-repeat me-1"></i>Setup Recurring</button>
   </div>
 </div>
 

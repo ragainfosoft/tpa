@@ -195,6 +195,23 @@ document.addEventListener('DOMContentLoaded', () => {
       .catch(() => { body.innerHTML = '<div class="alert alert-danger m-3">Failed to load.</div>'; });
   });
 
+  // ── Open a nested modal (one whose markup lives inside another modal's
+  // DOM, e.g. "Setup Recurring" inside the Student Profile modal) via plain
+  // JS instead of data-bs-toggle="modal". Bootstrap's own data-api click
+  // handler auto-hides whatever modal is currently open before showing the
+  // new target — fine for two top-level modals, but fatal for a nested one:
+  // hiding the ancestor modal sets it to display:none, which hides the
+  // "shown" nested modal along with it since display:none hides all
+  // descendants regardless of their own styles. Calling .show() directly
+  // bypasses that auto-close entirely, so the outer modal stays open and
+  // both stack normally (matching z-index, later backdrop paints on top).
+  document.addEventListener('click', e => {
+    const trigger = e.target.closest('[data-js-modal-target]');
+    if (!trigger) return;
+    const target = document.querySelector(trigger.dataset.jsModalTarget);
+    if (target && window.bootstrap) bootstrap.Modal.getOrCreateInstance(target).show();
+  });
+
   // ── Tab switching inside any AJAX-loaded profile partial (students/leads
   // view.php) — delegated so it works whether the markup was rendered as a
   // normal page or injected into a modal via innerHTML (inline <script> tags
