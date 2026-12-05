@@ -11,6 +11,8 @@ requireLogin(SITE_URL . '/login.php');
 $id = (int)($_GET['id'] ?? 0);
 if (!$id) { header('Location: index.php'); exit; }
 
+$isAjax = isset($_REQUEST['ajax']) && $_REQUEST['ajax'] === '1';
+
 $db      = getDB();
 $student = $db->prepare("SELECT s.*, CONCAT(s.first_name,' ',s.last_name) as full_name FROM students s WHERE s.id = ?");
 $student->execute([$id]);
@@ -67,12 +69,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         } else { setFlash('danger', 'Student email is required for account creation.'); }
     }
 
+    if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true]); exit; }
     header('Location: view.php?id=' . $id . '&tab=' . ($_GET['tab'] ?? 'details')); exit;
 }
 
 $page_title   = $student['full_name'];
 $page_section = 'students';
-require_once __DIR__ . '/../includes/header.php';
+if (!$isAjax) require_once __DIR__ . '/../includes/header.php';
 
 $tab = $_GET['tab'] ?? 'details';
 
@@ -93,11 +96,9 @@ $results = $db->prepare('SELECT ar.*, a.name as assessment_name, a.subject, a.da
 $results->execute([$id]); $results = $results->fetchAll();
 
 // Schedules
-$schedules = $db->prepare('SELECT sps.*, fs.name as structure_name, fs.amount, fs.frequency FROM student_payment_schedules sps JOIN fee_structures fs ON fs.id=sps.fee_structure_id WHERE sps.student_id=? AND sps.is_active=1');
+$schedules = $db->prepare('SELECT * FROM student_payment_schedules WHERE student_id=? AND is_active=1');
 $schedules->execute([$id]); $schedules = $schedules->fetchAll();
-
-// All active structures for dropdown
-$allStructures = $db->query('SELECT id, name, amount, frequency FROM fee_structures WHERE is_active=1 ORDER BY name')->fetchAll();
+$activeSchedule = $schedules[0] ?? null;
 
 // Attendance stats
 $attStats = $db->prepare('SELECT SUM(status="present") as present, SUM(status="absent") as absent, SUM(status="late") as late, COUNT(*) as total FROM attendance WHERE student_id=?');
@@ -121,11 +122,13 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 .att-ring { width:80px;height:80px;border-radius:50%;background:conic-gradient(#198754 <?= $attPct ?>%, #dee2e6 0);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:1rem;color:var(--navy); }
 </style>
 
+<?php if (!$isAjax): ?>
 <!-- Back -->
 <div class="d-flex align-items-center gap-3 mb-3">
   <a href="index.php" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Students</a>
   <nav class="breadcrumb mb-0 small"><span class="text-muted">Students /</span> <?= h($student['full_name']) ?></nav>
 </div>
+<?php endif; ?>
 
 <!-- Hero -->
 <div class="student-hero mb-4">
@@ -161,12 +164,26 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 <!-- Tabs -->
 <div class="d-flex gap-1 mb-4 p-1" style="background:#f1f5f9;border-radius:10px;width:fit-content;">
   <?php foreach (['details'=>'Details','attendance'=>'Attendance','fees'=>'Fees','results'=>'Results','parents'=>'Parents'] as $t=>$l): ?>
-    <a href="?id=<?= $id ?>&tab=<?= $t ?>" class="tab-btn <?= $tab===$t?'active':'' ?>"><?= $l ?></a>
+    <button type="button" class="tab-btn js-student-tab <?= $tab===$t?'active':'' ?>" data-tab="<?= $t ?>"><?= $l ?></button>
   <?php endforeach; ?>
 </div>
+<script>
+(function(){
+  var scope = document.currentScript.closest('.modal-body') || document;
+  scope.querySelectorAll('.js-student-tab').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      scope.querySelectorAll('.js-student-tab').forEach(function(b){ b.classList.remove('active'); });
+      btn.classList.add('active');
+      scope.querySelectorAll('.student-tab-pane').forEach(function(p){
+        p.classList.toggle('active', p.dataset.tab === btn.dataset.tab);
+      });
+    });
+  });
+})();
+</script>
 
 <!-- ── TAB: DETAILS ── -->
-<?php if ($tab === 'details'): ?>
+<div class="tab-pane student-tab-pane <?= $tab==='details'?'active':'' ?>" data-tab="details">
 <div class="row g-4">
   <div class="col-lg-6">
     <div class="stat-card h-100">
@@ -243,8 +260,9 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
   </div>
 </div>
 
+</div>
 <!-- ── TAB: ATTENDANCE ── -->
-<?php elseif ($tab === 'attendance'): ?>
+<div class="tab-pane student-tab-pane <?= $tab==='attendance'?'active':'' ?>" data-tab="attendance">
 <div class="row g-4 mb-4">
   <div class="col-sm-3 text-center">
     <div class="stat-card">
@@ -278,8 +296,9 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
   </table>
 </div>
 
+</div>
 <!-- ── TAB: FEES ── -->
-<?php elseif ($tab === 'fees'): ?>
+<div class="tab-pane student-tab-pane <?= $tab==='fees'?'active':'' ?>" data-tab="fees">
 <?php
 $totalDue  = array_sum(array_column(array_filter($invoices, fn($i) => $i['status']==='unpaid' || $i['status']==='overdue'), 'amount_due'));
 $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status']==='paid'), 'amount_due'));
@@ -294,17 +313,16 @@ $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status
     <a href="../fees/create-invoice.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
     <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#recurringModal"><i class="bi bi-arrow-repeat me-1"></i>Setup Recurring</button>
   </div>
-  <a href="../fees/structures.php" class="small text-muted text-decoration-none"><i class="bi bi-gear me-1"></i>Manage Structures</a>
 </div>
 
 <!-- Active Recurring Plans -->
 <?php if (!empty($schedules)): ?>
   <div class="stat-card mb-4 border-primary border-start border-4 py-2">
-    <h6 class="fw-700 mb-2 small text-primary text-uppercase">Active Recurring Plans</h6>
+    <h6 class="fw-700 mb-2 small text-primary text-uppercase">Active Recurring Plan</h6>
     <?php foreach ($schedules as $sch): ?>
       <div class="d-flex align-items-center justify-content-between py-2 border-bottom last-border-0">
         <div>
-          <div class="fw-700"><?= h($sch['structure_name']) ?> — <?= formatMoney($sch['amount']) ?> / <span class="text-lowercase"><?= str_replace('_', ' ', $sch['frequency']) ?></span></div>
+          <div class="fw-700"><?= formatMoney($sch['amount']) ?> / <span class="text-lowercase"><?= str_replace('_', ' ', $sch['frequency']) ?></span></div>
           <div class="small text-muted">Next Invoice: <span class="fw-600 text-dark"><?= formatDate($sch['next_invoice_date']) ?></span> &middot; Method: <?= ucfirst($sch['payment_method']) ?></div>
         </div>
         <a href="../fees/edit-schedule.php?action=delete&id=<?= $sch['id'] ?>&student_id=<?= $id ?>&csrf_token=<?= h(csrfToken()) ?>" class="btn btn-sm btn-link text-danger p-0" data-confirm="Stop this recurring payment plan?"><i class="bi bi-x-circle"></i> Stop</a>
@@ -331,8 +349,9 @@ $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status
   </table>
 </div>
 
+</div>
 <!-- ── TAB: RESULTS ── -->
-<?php elseif ($tab === 'results'): ?>
+<div class="tab-pane student-tab-pane <?= $tab==='results'?'active':'' ?>" data-tab="results">
 <?php
 $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')) / count($results)) : null;
 ?>
@@ -362,8 +381,9 @@ $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')
   </table>
 </div>
 
+</div>
 <!-- ── TAB: PARENTS ── -->
-<?php elseif ($tab === 'parents'): ?>
+<div class="tab-pane student-tab-pane <?= $tab==='parents'?'active':'' ?>" data-tab="parents">
 <div class="row g-4">
   <?php foreach ($parents as $p): ?>
     <div class="col-lg-6">
@@ -415,7 +435,7 @@ $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')
   <?php endforeach; ?>
   <?php if (empty($parents)): ?><div class="col-12"><div class="alert alert-info">No parent contacts on record.</div></div><?php endif; ?>
 </div>
-<?php endif; ?>
+</div>
 
 <!-- Student Account Modal -->
 <div class="modal fade" id="studentAccountModal" tabindex="-1">
@@ -448,7 +468,31 @@ $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')
   </div>
 </div>
 
-<?php 
+<?php
 require_once __DIR__ . '/includes/recurring_modal.php';
-require_once __DIR__ . '/../includes/footer.php'; 
-?>
+if ($isAjax): ?>
+<script>
+// When this partial is loaded inside the students list's View modal, intercept
+// its top-level forms so saving refreshes the modal in place instead of
+// navigating away. Forms that go to other pages (fees/edit-schedule.php,
+// create-invoice.php, record-payment.php) are left alone — those need their
+// own full-page flow.
+(function () {
+  var modalBody = document.currentScript.closest('.modal-body');
+  if (!modalBody) return;
+  modalBody.querySelectorAll('form[method="POST"]:not([action])').forEach(function (form) {
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fd = new FormData(form);
+      fd.append('ajax', '1');
+      fetch('view.php?id=<?= $id ?>&ajax=1', { method: 'POST', body: fd })
+        .then(function () {
+          return fetch('view.php?id=<?= $id ?>&ajax=1').then(function (r) { return r.text(); });
+        })
+        .then(function (html) { modalBody.innerHTML = html; });
+    });
+  });
+})();
+</script>
+<?php endif; ?>
+<?php if (!$isAjax) require_once __DIR__ . '/../includes/footer.php'; ?>

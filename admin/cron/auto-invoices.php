@@ -1,30 +1,44 @@
-#!/usr/bin/env php
 <?php
 // =====================================================
 // TPA IMS — Cron Job: Automated Invoice Generation
 // Schedule: Run nightly at midnight
 //   crontab: 0 0 * * * /usr/bin/php /path/to/tpaAG/admin/cron/auto-invoices.php
+//
+// No shebang line here — this is also triggered over HTTP via the Fees
+// dashboard's "Run Auto-Gen" button, and a leading "#!/usr/bin/env php"
+// line only gets swallowed by the CLI SAPI; served over HTTP it prints as
+// literal text before anything else runs (same reasoning as
+// sync-freeagent-transactions.php).
 // =====================================================
 
 require_once dirname(__DIR__) . '/includes/config.php';
 require_once dirname(__DIR__) . '/includes/db.php';
 require_once dirname(__DIR__) . '/includes/functions.php';
+require_once dirname(__DIR__) . '/includes/auth.php';
 require_once dirname(__DIR__) . '/includes/WhatsAppService.php';
 require_once dirname(__DIR__) . '/includes/EmailService.php';
+
+// If run from web, require an admin session. Real cron (CLI) skips auth.
+$isCli = php_sapi_name() === 'cli';
+if (!$isCli) {
+    startSecureSession();
+    requireRole(['admin']);
+}
 
 $db      = getDB();
 $today   = date('Y-m-d');
 $created = 0;
 
+if (!$isCli) ob_start();
+
 echo "[" . date('Y-m-d H:i:s') . "] Auto-invoice cron started\n";
 
 // Fetch active payment schedules where next_invoice_date = today or earlier
-$schedules = $db->prepare("SELECT sps.*, fs.name as fee_name, fs.amount, fs.frequency,
+$schedules = $db->prepare("SELECT sps.*,
     CONCAT(s.first_name,' ',s.last_name) as student_name, s.id as student_id,
     s.student_ref, s.credit_balance,
     p.parent_name, p.email, p.phone, p.whatsapp, p.id as parent_id
     FROM student_payment_schedules sps
-    JOIN fee_structures fs ON sps.fee_structure_id = fs.id
     JOIN students s ON sps.student_id = s.id
     LEFT JOIN student_parents p ON p.student_id = s.id AND p.is_primary = 1
     WHERE sps.is_active = 1 AND sps.auto_generate = 1
@@ -94,6 +108,24 @@ $marked = $db->prepare("UPDATE invoices SET status = 'overdue' WHERE status = 'u
 echo "  Marked " . $db->query('SELECT ROW_COUNT()')->fetchColumn() . " invoices as overdue\n";
 
 echo "[" . date('Y-m-d H:i:s') . "] Done. Created $created invoices.\n";
+
+if (!$isCli) {
+    $log = ob_get_clean();
+    $page_title = 'Auto-Invoice Generation';
+    require_once dirname(__DIR__) . '/includes/header.php';
+    ?>
+    <div class="page-header">
+      <h1><i class="bi bi-gear-wide-connected me-2" style="color:var(--gold);"></i>Auto-Invoice Generation</h1>
+    </div>
+    <div class="stat-card">
+      <div class="alert alert-success">Created <strong><?= $created ?></strong> invoice<?= $created === 1 ? '' : 's' ?>.</div>
+      <div class="bg-light p-3 rounded font-monospace small" style="max-height:300px;overflow-y:auto;white-space:pre-wrap;"><?= h($log) ?></div>
+      <div class="mt-4"><a href="../fees/index.php" class="btn btn-dark">Back to Fees</a></div>
+    </div>
+    <?php
+    require_once dirname(__DIR__) . '/includes/footer.php';
+    exit;
+}
 
 // ── Helpers ──────────────────────────────────────────
 

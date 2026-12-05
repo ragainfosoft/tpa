@@ -12,6 +12,8 @@ requireLogin(SITE_URL . '/login.php');
 $id = (int)($_GET['id'] ?? 0);
 if (!$id) { header('Location: index.php'); exit; }
 
+$isAjax = isset($_REQUEST['ajax']) && $_REQUEST['ajax'] === '1';
+
 $db   = getDB();
 $lead = $db->prepare('SELECT l.*, u.name as assigned_name FROM leads l LEFT JOIN users u ON l.assigned_to = u.id WHERE l.id = ?');
 $lead->execute([$id]);
@@ -19,6 +21,16 @@ $lead = $lead->fetch();
 if (!$lead) { setFlash('danger','Lead not found.'); header('Location: index.php'); exit; }
 
 // Handle POST actions — all redirects happen BEFORE header.php emits HTML
+function leadActionFinish(bool $isAjax, string $redirect, array $extra = []): never {
+    if ($isAjax) {
+        header('Content-Type: application/json');
+        echo json_encode(array_merge(['ok' => true], $extra));
+        exit;
+    }
+    header('Location: ' . $redirect);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     verifyCsrf();
 
@@ -27,7 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $db->prepare('UPDATE leads SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $id]);
         logActivity('lead_status_change', "Lead #$id → $newStatus");
         setFlash('success', 'Status updated.');
-        header('Location: view.php?id=' . $id); exit;
+        leadActionFinish($isAjax, 'view.php?id=' . $id);
     }
 
     if ($_POST['action'] === 'add_followup') {
@@ -42,13 +54,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
         logActivity('lead_followup', "Follow-up logged for lead #$id");
         setFlash('success', 'Follow-up logged.');
-        header('Location: view.php?id=' . $id); exit;
+        leadActionFinish($isAjax, 'view.php?id=' . $id);
     }
 
     if ($_POST['action'] === 'assign') {
         $db->prepare('UPDATE leads SET assigned_to = ?, updated_at = NOW() WHERE id = ?')->execute([$_POST['assigned_to'] ?: null, $id]);
         setFlash('success', 'Lead assigned.');
-        header('Location: view.php?id=' . $id); exit;
+        leadActionFinish($isAjax, 'view.php?id=' . $id);
     }
 
     if ($_POST['action'] === 'book_assessment') {
@@ -68,20 +80,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $wa->sendText($lead['whatsapp'] ?: $lead['phone'], $msg);
         }
         logActivity('assessment_booked', "Assessment booked for lead #$id");
-        setFlash('success', '📋 Assessment booked! Status updated and parent notified via WhatsApp.');
-        header('Location: view.php?id=' . $id); exit;
+        setFlash('success', 'Assessment booked! Status updated and parent notified via WhatsApp.');
+        leadActionFinish($isAjax, 'view.php?id=' . $id);
     }
 
     if ($_POST['action'] === 'convert') {
-        header('Location: convert.php?lead_id=' . $id);
-        exit;
+        leadActionFinish($isAjax, 'convert.php?lead_id=' . $id, ['redirect' => 'convert.php?lead_id=' . $id]);
     }
 }
 
 // Now safe to output HTML
 $page_title   = 'Lead Detail';
 $page_section = 'leads';
-require_once __DIR__ . '/../includes/header.php';
+if (!$isAjax) require_once __DIR__ . '/../includes/header.php';
 
 $followups = $db->prepare('SELECT f.*, u.name as user_name FROM lead_followups f LEFT JOIN users u ON f.user_id = u.id WHERE f.lead_id = ? ORDER BY f.created_at DESC');
 $followups->execute([$id]);
@@ -94,7 +105,7 @@ $typeIcons = ['call'=>'telephone','whatsapp'=>'whatsapp','email'=>'envelope','vi
 
 <div class="page-header">
   <div>
-    <a href="index.php" class="btn btn-sm btn-outline-secondary mb-2"><i class="bi bi-arrow-left me-1"></i>All Leads</a>
+    <?php if (!$isAjax): ?><a href="index.php" class="btn btn-sm btn-outline-secondary mb-2"><i class="bi bi-arrow-left me-1"></i>All Leads</a><?php endif; ?>
     <h1><i class="bi bi-person-lines-fill me-2" style="color:var(--gold);"></i><?= h($lead['name']) ?></h1>
     <div class="d-flex align-items-center gap-2 flex-wrap mt-1">
       <?= leadStatusBadge($lead['status']) ?>
@@ -252,11 +263,11 @@ $typeIcons = ['call'=>'telephone','whatsapp'=>'whatsapp','email'=>'envelope','vi
           <div class="col-sm-4">
             <label class="form-label fw-600 small">Contact Type</label>
             <select name="type" class="form-select form-select-sm">
-              <option value="call">📞 Phone Call</option>
-              <option value="whatsapp">💬 WhatsApp</option>
-              <option value="email">📧 Email</option>
-              <option value="visit">🏫 Walk-in Visit</option>
-              <option value="assessment">📋 Assessment</option>
+              <option value="call">Phone Call</option>
+              <option value="whatsapp">WhatsApp</option>
+              <option value="email">Email</option>
+              <option value="visit">Walk-in Visit</option>
+              <option value="assessment">Assessment</option>
               <option value="other">Other</option>
             </select>
           </div>
@@ -317,4 +328,30 @@ $typeIcons = ['call'=>'telephone','whatsapp'=>'whatsapp','email'=>'envelope','vi
   </div>
 </div>
 
-<?php require_once __DIR__ . '/../includes/footer.php'; ?>
+<?php if ($isAjax): ?>
+<script>
+// When this partial is loaded inside the leads list's View modal, intercept
+// its forms so saving refreshes the modal in place instead of navigating away.
+(function () {
+  var modalBody = document.currentScript.closest('.modal-body');
+  if (!modalBody) return;
+  modalBody.querySelectorAll('form[method="POST"]').forEach(function (form) {
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fd = new FormData(form);
+      fd.append('ajax', '1');
+      fetch('view.php?id=<?= $id ?>&ajax=1', { method: 'POST', body: fd })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.redirect) { window.location.href = data.redirect; return; }
+          return fetch('view.php?id=<?= $id ?>&ajax=1').then(function (r) { return r.text(); }).then(function (html) {
+            modalBody.innerHTML = html;
+          });
+        });
+    });
+  });
+})();
+</script>
+<?php endif; ?>
+
+<?php if (!$isAjax) require_once __DIR__ . '/../includes/footer.php'; ?>

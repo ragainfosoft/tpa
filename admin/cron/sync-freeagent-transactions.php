@@ -18,7 +18,7 @@
 //
 // Can also be triggered on demand by an admin from Fees → Bank Transactions
 // or Settings → FreeAgent ("Sync Now" / "Run Deep Check") — hence the
-// web-vs-CLI auth split below, matching admin/cron/process-recurring.php.
+// web-vs-CLI auth split below, matching admin/cron/auto-invoices.php.
 //
 // Pulls bank_transactions from FreeAgent for the configured bank account and
 // stages every transaction in `bank_transactions`. Money-in transactions go
@@ -205,8 +205,19 @@ foreach ($transactions as $tx) {
             $db->prepare('UPDATE bank_transactions SET matched_payment_id = ? WHERE freeagent_url = ?')
                ->execute([$paymentId, $tx['url']]);
         }
-        // Reflect the updated balance for the rest of this run.
-        if (isset($match['invoice'])) {
+        // Reflect the updated balance(s) for the rest of this run.
+        if (isset($match['invoices'])) {
+            $sid = $match['invoice']['student_id'];
+            $remainingAmount = $amount;
+            foreach ($students[$sid]['open_invoices'] as &$oi) {
+                if ($remainingAmount <= 0.005) break;
+                $pay = min($oi['remaining'], $remainingAmount);
+                $oi['remaining'] = max(0, $oi['remaining'] - $pay);
+                $remainingAmount = round($remainingAmount - $pay, 2);
+            }
+            unset($oi);
+            $students[$sid]['open_invoices'] = array_values(array_filter($students[$sid]['open_invoices'], fn($i) => $i['remaining'] > 0.005));
+        } elseif (isset($match['invoice'])) {
             $sid = $match['invoice']['student_id'];
             foreach ($students[$sid]['open_invoices'] as &$oi) {
                 if ($oi['id'] === $match['invoice']['id']) {
@@ -230,6 +241,19 @@ $db->prepare('INSERT INTO settings (`key`, value) VALUES (?, ?) ON DUPLICATE KEY
 echo "[" . date('Y-m-d H:i:s') . "] Done. Staged $staged, auto-matched $autoMatched, suggested $suggested.\n";
 
 // ── Helpers ──────────────────────────────────────────
+
+/**
+ * Extracts the numeric suffix from a TPA student reference embedded in a
+ * bank description, tolerant of missing hyphen/spacing, case, and an
+ * optional leading "id" word — e.g. matches "TPA-0070", "TPA2836",
+ * "Student idTPA-0070". Returns null when no such pattern is present.
+ */
+function extractStudentRefNumber(string $description): ?int {
+    if (preg_match('/(?:^|[^a-zA-Z0-9]|id)TPA[\s-]*(\d+)\b/i', $description, $m)) {
+        return (int) $m[1];
+    }
+    return null;
+}
 
 /**
  * @param array $students   student_id => ['student_id','student_ref','first_name','last_name','student_name','open_invoices'=>[['id','invoice_number','remaining'],...]]
@@ -261,9 +285,19 @@ function findMatch(string $description, float $amount, array $students, array $p
 
     // Tier 3: the student's own permanent reference — what parents are told to
     // use as the bank reference on every payment (see auto-invoices.php).
+    // Real-world bank descriptions vary in spacing/hyphenation/case and
+    // sometimes prepend a word like "id" (e.g. "Student idTPA-0070",
+    // "TPA2836", "TPA-0106") — extractStudentRefNumber() pulls the numeric
+    // id out regardless of that formatting; a literal substring check is
+    // kept as a fallback for any format the regex doesn't catch.
+    $descRefNum = extractStudentRefNumber($description);
     foreach ($students as $student) {
-        if ($student['student_ref'] !== '' && stripos($desc, mb_strtolower($student['student_ref'])) !== false) {
-            return matchAgainstStudent($student, $amount, 'student_ref');
+        if ($student['student_ref'] === '') continue;
+        $refNum = (int) preg_replace('/\D/', '', $student['student_ref']);
+        $refMatches = ($descRefNum !== null && $refNum > 0 && $descRefNum === $refNum)
+            || stripos($desc, mb_strtolower($student['student_ref'])) !== false;
+        if ($refMatches) {
+            return matchAgainstStudentAllInvoices($student, 'student_ref');
         }
     }
 
@@ -337,6 +371,25 @@ function matchAgainstStudent(array $student, float $amount, string $confidence, 
 }
 
 /**
+ * Identity-level match (student_ref) — reconciles against ALL of the
+ * student's open invoices, oldest first, rather than just the one. A
+ * transaction that doesn't fully cover an invoice leaves it 'partial';
+ * one that overshoots rolls on to the next open invoice; any true leftover
+ * after every open invoice is covered is banked as advance credit exactly
+ * like the single-invoice case.
+ */
+function matchAgainstStudentAllInvoices(array $student, string $confidence): ?array {
+    if (empty($student['open_invoices'])) return null;
+    $primary = $student['open_invoices'][0];
+    return [
+        'invoice'    => $primary + ['student_id' => $student['student_id']],
+        'invoices'   => array_map(fn($inv) => $inv + ['student_id' => $student['student_id']], $student['open_invoices']),
+        'confidence' => $confidence,
+        'auto'       => true,
+    ];
+}
+
+/**
  * Records the payment against the matched invoice. A short amount is a
  * partial payment; an exact amount reconciles the invoice; any excess is
  * banked on students.credit_balance rather than guessed onto another
@@ -344,6 +397,13 @@ function matchAgainstStudent(array $student, float $amount, string $confidence, 
  */
 function applyMatchedPayment(PDO $db, array $match, float $amount, array $tx): ?int {
     if (!isset($match['invoice'])) return null;
+
+    // Identity-level matches (student_ref) reconcile against every open
+    // invoice for that student, oldest first, instead of just the one.
+    if (isset($match['invoices'])) {
+        return applyMatchedPaymentAcrossInvoices($db, $match, $amount, $tx);
+    }
+
     $invoice   = $match['invoice'];
     $remaining = (float) $invoice['remaining'];
     $payAmount = min($remaining, $amount);
@@ -373,4 +433,53 @@ function applyMatchedPayment(PDO $db, array $match, float $amount, array $tx): ?
 
     logActivity('freeagent_auto_matched', "FreeAgent bank feed auto-matched £" . number_format($payAmount,2) . " ({$match['confidence']}) to invoice {$invoice['invoice_number']}");
     return $paymentId;
+}
+
+/**
+ * Same accounting as applyMatchedPayment(), but walks every open invoice for
+ * the student (oldest first) instead of stopping at one — a transaction that
+ * only partly covers the first invoice marks it 'partial' and stops there;
+ * one that covers it rolls the remainder onto the next invoice, and so on;
+ * anything left after every open invoice is covered is banked as credit.
+ * Returns the payment id of the first invoice touched, for
+ * bank_transactions.matched_payment_id traceability.
+ */
+function applyMatchedPaymentAcrossInvoices(PDO $db, array $match, float $amount, array $tx): ?int {
+    $remainingAmount = $amount;
+    $firstPaymentId  = null;
+
+    foreach ($match['invoices'] as $invoice) {
+        if ($remainingAmount <= 0.005) break;
+        $due       = (float) $invoice['remaining'];
+        if ($due <= 0.005) continue;
+        $payAmount = min($due, $remainingAmount);
+
+        $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, reconciled)
+                      VALUES (?,?,?,?,"bacs",?,"succeeded",?,1)')
+           ->execute([
+               $invoice['id'], $invoice['student_id'], $payAmount,
+               $tx['dated_on'] ?? date('Y-m-d'),
+               $tx['transaction_id'] ?? null,
+               'Auto-matched via FreeAgent bank feed (' . $match['confidence'] . '): ' . ($tx['description'] ?? ''),
+           ]);
+        $paymentId = (int) $db->lastInsertId();
+        $firstPaymentId ??= $paymentId;
+
+        $newStatus = $payAmount >= $due - 0.005 ? 'paid' : 'partial';
+        $db->prepare('UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $invoice['id']]);
+
+        logActivity('freeagent_auto_matched', "FreeAgent bank feed auto-matched £" . number_format($payAmount,2) . " ({$match['confidence']}) to invoice {$invoice['invoice_number']}" . ($newStatus === 'partial' ? ' (partial)' : ''));
+        echo "    -> £" . number_format($payAmount,2) . " to invoice {$invoice['invoice_number']}" . ($newStatus === 'partial' ? ' (partially paid)' : '') . "\n";
+
+        $remainingAmount = round($remainingAmount - $payAmount, 2);
+    }
+
+    if ($remainingAmount > 0.005) {
+        $studentId = $match['invoice']['student_id'];
+        $db->prepare('UPDATE students SET credit_balance = credit_balance + ? WHERE id = ?')->execute([$remainingAmount, $studentId]);
+        logActivity('freeagent_advance_credit', "FreeAgent bank feed banked £" . number_format($remainingAmount,2) . " advance credit for student #{$studentId} (all open invoices covered)");
+        echo "    + £" . number_format($remainingAmount,2) . " banked as advance credit\n";
+    }
+
+    return $firstPaymentId;
 }

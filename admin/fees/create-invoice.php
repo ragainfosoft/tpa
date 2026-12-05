@@ -10,8 +10,7 @@ require_once __DIR__ . '/../includes/header.php';
 $db     = getDB();
 $errors = [];
 
-$students      = $db->query("SELECT id, CONCAT(first_name,' ',last_name) as name, student_ref FROM students WHERE status='active' ORDER BY first_name")->fetchAll();
-$feeStructures = $db->query("SELECT id, name, amount, frequency FROM fee_structures WHERE is_active=1 ORDER BY name")->fetchAll();
+$students = $db->query("SELECT id, CONCAT(first_name,' ',last_name) as name, student_ref FROM students WHERE status='active' ORDER BY first_name")->fetchAll();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
@@ -68,19 +67,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </div>
 
         <div class="col-sm-6">
-          <label class="form-label fw-600 small">Use Fee Structure</label>
-          <select id="feeStructurePicker" class="form-select">
-            <option value="">Manual entry…</option>
-            <?php foreach ($feeStructures as $f): ?>
-              <option value="<?= $f['amount'] ?>"><?= h($f['name']) ?> — £<?= number_format($f['amount'],2) ?></option>
-            <?php endforeach; ?>
-          </select>
-        </div>
-        <div class="col-sm-3">
           <label class="form-label fw-600 small">Amount (£) <span class="text-danger">*</span></label>
           <input type="number" name="amount" id="amountField" class="form-control" step="0.01" min="0.01" value="<?= h($_POST['amount'] ?? '') ?>" required>
         </div>
-        <div class="col-sm-3">
+        <div class="col-sm-6">
           <label class="form-label fw-600 small">Discount (£)</label>
           <input type="number" name="discount" class="form-control" step="0.01" min="0" value="<?= h($_POST['discount'] ?? '0') ?>">
         </div>
@@ -107,29 +97,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
   <div class="col-lg-5">
     <div class="stat-card">
-      <h6 class="fw-700 mb-3 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Fee Structures</h6>
-      <div class="table-responsive">
-        <table class="table table-sm mb-0">
-          <thead><tr><th>Name</th><th>Amount</th><th>Frequency</th></tr></thead>
-          <tbody>
-            <?php foreach ($feeStructures as $f): ?>
-              <tr>
-                <td class="small fw-600"><?= h($f['name']) ?></td>
-                <td class="small">£<?= number_format($f['amount'],2) ?></td>
-                <td class="small text-muted"><?= h(str_replace('_',' ',ucfirst($f['frequency']))) ?></td>
-              </tr>
-            <?php endforeach; ?>
-          </tbody>
-        </table>
-      </div>
+      <h6 class="fw-700 mb-3 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Tip</h6>
+      <p class="small text-muted mb-0">Each student's fee is negotiated individually — enter the agreed amount directly. For a recurring plan, set it up from the student's profile instead of creating one-off invoices each time.</p>
     </div>
   </div>
 </div>
-
-<script>
-document.getElementById('feeStructurePicker').addEventListener('change', function() {
-  if (this.value) document.getElementById('amountField').value = this.value;
-});
-</script>
 
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>

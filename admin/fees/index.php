@@ -136,8 +136,7 @@ $search  = trim($_GET['q'] ?? '');
       <i class="bi bi-bank me-1"></i>Bank Transactions
       <?php if ($unmatchedBankTx > 0): ?><span class="badge bg-warning text-dark ms-1"><?= $unmatchedBankTx ?></span><?php endif; ?>
     </a>
-    <a href="structures.php" class="btn btn-sm btn-outline-primary"><i class="bi bi-layers me-1"></i>Fee Structures</a>
-    <a href="../cron/process-recurring.php" class="btn btn-sm btn-outline-info" data-confirm="Run automated invoice generation for all active plans?"><i class="bi bi-gear-wide-connected me-1"></i>Run Auto-Gen</a>
+    <a href="../cron/auto-invoices.php" class="btn btn-sm btn-outline-info" data-confirm="Run automated invoice generation for all active plans?"><i class="bi bi-gear-wide-connected me-1"></i>Run Auto-Gen</a>
   </div>
 </div>
 

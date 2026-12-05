@@ -5,7 +5,6 @@
 
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../includes/FreeAgentService.php';
 startSecureSession();
 requireLogin(SITE_URL . '/login.php');
 
@@ -18,6 +17,7 @@ $db = getDB();
 try {
     $db->query('SELECT 1 FROM bank_transactions LIMIT 1');
 } catch (Throwable $e) {
+    if (isset($_GET['ajax'])) { header('Content-Type: application/json'); echo json_encode(['draw'=>1,'recordsTotal'=>0,'recordsFiltered'=>0,'data'=>[]]); exit; }
     $page_title   = 'Bank Transactions';
     $page_section = 'fees';
     require_once __DIR__ . '/../includes/header.php';
@@ -25,6 +25,114 @@ try {
        . 'Run <code>migrations/005_freeagent_bank_sync.sql</code> against this database (via phpMyAdmin), then reload this page.</div>';
     require_once __DIR__ . '/../includes/footer.php';
     exit;
+}
+
+// ── Date range filter — shared by the summary cards, every tab, and the AJAX table ──
+function bankTxDateRange(): array {
+    $range = $_GET['range'] ?? 'month';
+    $today = date('Y-m-d');
+    switch ($range) {
+        case 'today':     return [$today, $today];
+        case 'yesterday': $y = date('Y-m-d', strtotime('-1 day')); return [$y, $y];
+        case '7days':     return [date('Y-m-d', strtotime('-6 days')), $today];
+        case 'custom':
+            $from = $_GET['from'] ?? $today;
+            $to   = $_GET['to'] ?? $today;
+            return [$from, $to];
+        case 'month':
+        default:          return [date('Y-m-01'), $today];
+    }
+}
+[$dateFrom, $dateTo] = bankTxDateRange();
+$range = $_GET['range'] ?? 'month';
+
+// ── AJAX: transactions table (DataTables server-side) ──
+if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
+    $filter = $_GET['status'] ?? 'unmatched';
+    $allowedFilters = ['unmatched', 'matched', 'ignored', 'money_out'];
+    if (!in_array($filter, $allowedFilters, true)) $filter = 'unmatched';
+
+    $where  = 'bt.dated_on BETWEEN ? AND ?';
+    $params = [$dateFrom, $dateTo];
+    if ($filter === 'money_out') {
+        $where .= ' AND bt.amount < 0';
+    } else {
+        $where .= ' AND bt.amount > 0 AND bt.status = ?';
+        $params[] = $filter;
+    }
+
+    require_once __DIR__ . '/../includes/datatable-helper.php';
+    handleDataTableRequest(
+        $db,
+        "SELECT bt.*, si.invoice_number AS suggested_invoice_number, si.amount_due AS suggested_amount_due,
+                CONCAT(ss.first_name,' ',ss.last_name) AS suggested_student_name,
+                mi.invoice_number AS matched_invoice_number
+         FROM bank_transactions bt
+         LEFT JOIN invoices si ON si.id = bt.suggested_invoice_id
+         LEFT JOIN students ss ON ss.id = si.student_id
+         LEFT JOIN invoices mi ON mi.id = bt.matched_invoice_id
+         WHERE $where",
+        $params,
+        ['bt.id', 'bt.dated_on', 'bt.amount', 'bt.description'],
+        function (array $r) use ($filter, $db): array {
+            $isExpense = (float) $r['amount'] < 0;
+            $amountCell = '<span class="fw-700 ' . ($isExpense ? 'text-danger' : 'text-success') . '">' . formatMoney($r['amount']) . '</span>';
+
+            if ($filter === 'money_out') {
+                $matchCell = '<span class="text-muted small">Money out — no action needed</span>';
+            } elseif ($filter === 'matched' && $r['matched_invoice_number']) {
+                $matchCell = '<span class="badge bg-success">' . h($r['matched_invoice_number']) . '</span>';
+            } elseif ($r['suggested_invoice_id']) {
+                $matchCell = '<span class="badge bg-info text-dark">' . h($r['suggested_invoice_number']) . '</span>'
+                    . '<span class="text-muted small d-block">' . h($r['suggested_student_name']) . ' — ' . formatMoney($r['suggested_amount_due']) . ' (' . h($r['match_confidence'] ?? '') . ')</span>';
+            } else {
+                $matchCell = '<span class="text-muted">—</span>';
+            }
+
+            $row = [
+                (string) $r['id'],
+                '<span class="text-nowrap">' . formatDate($r['dated_on']) . '</span>',
+                $amountCell,
+                '<span class="text-muted">' . h($r['description'] ?? '') . '</span>',
+                $matchCell,
+            ];
+
+            if ($filter === 'unmatched') {
+                static $openInvoices = null;
+                if ($openInvoices === null) {
+                    $openInvoices = $db->query("
+                        SELECT i.id, i.invoice_number, i.amount_due, CONCAT(s.first_name,' ',s.last_name) AS student_name
+                        FROM invoices i JOIN students s ON s.id = i.student_id
+                        WHERE i.status IN ('unpaid','overdue','partial')
+                        ORDER BY i.due_date ASC
+                    ")->fetchAll();
+                }
+                $options = '<option value="">Select invoice…</option>';
+                foreach ($openInvoices as $inv) {
+                    $sel = $inv['id'] == $r['suggested_invoice_id'] ? 'selected' : '';
+                    $options .= '<option value="' . $inv['id'] . '" ' . $sel . '>' . h($inv['invoice_number']) . ' — ' . h($inv['student_name']) . ' — ' . formatMoney($inv['amount_due']) . '</option>';
+                }
+                $rememberBlock = '';
+                if (!$r['suggested_invoice_id'] || !in_array($r['match_confidence'], ['reference', 'student_ref'], true)) {
+                    $rememberBlock = '<span class="small text-muted d-flex align-items-center gap-1" title="Save this payer\'s description so future transfers match automatically without a reference">'
+                        . '<input type="checkbox" name="remember_payer" value="1" id="remember-' . (int) $r['id'] . '" class="form-check-input mt-0">'
+                        . '<label for="remember-' . (int) $r['id'] . '" class="form-check-label mb-0">Remember payer</label>'
+                        . '<input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:140px;" placeholder="e.g. part of name" value="' . h($r['description'] ?? '') . '"></span>';
+                }
+                $row[] = '<form method="POST" class="d-flex gap-1 align-items-center flex-wrap">'
+                    . '<input type="hidden" name="csrf_token" value="' . h(csrfToken()) . '">'
+                    . '<input type="hidden" name="tx_id" value="' . (int) $r['id'] . '">'
+                    . '<select name="invoice_id" class="form-select form-select-sm" style="width:auto;max-width:220px;">' . $options . '</select>'
+                    . $rememberBlock
+                    . '<button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Match</button>'
+                    . '<button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" data-confirm="Ignore this transaction? It won\'t be suggested again.">Ignore</button>'
+                    . '</form>';
+            }
+
+            return $row;
+        },
+        'bt.dated_on DESC'
+    );
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -82,44 +190,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                ->execute([currentUserId(), $txId]);
             logActivity('bank_tx_ignored', "Ignored bank transaction #{$txId} (£{$tx['amount']}: {$tx['description']})");
             setFlash('success', 'Transaction ignored.');
-        } elseif ($action === 'acknowledge') {
-            $db->prepare('UPDATE bank_transactions SET status = "ignored", matched_by = ?, matched_at = NOW() WHERE id = ?')
-               ->execute([currentUserId(), $txId]);
-            logActivity('bank_tx_acknowledged', "Acknowledged outgoing transaction #{$txId} (£{$tx['amount']}: {$tx['description']})");
-            setFlash('success', 'Acknowledged as expense/refund.');
         }
     }
-    header('Location: bank-transactions.php'); exit;
+    header('Location: bank-transactions.php?' . http_build_query($_GET)); exit;
 }
 
 $filter = $_GET['status'] ?? 'unmatched';
-$allowedFilters = ['unmatched','matched','ignored'];
+$allowedFilters = ['unmatched', 'matched', 'ignored', 'money_out'];
 if (!in_array($filter, $allowedFilters, true)) $filter = 'unmatched';
 
-$rows = $db->prepare("
-    SELECT bt.*, si.invoice_number AS suggested_invoice_number, si.amount_due AS suggested_amount_due,
-           CONCAT(ss.first_name,' ',ss.last_name) AS suggested_student_name,
-           mi.invoice_number AS matched_invoice_number
-    FROM bank_transactions bt
-    LEFT JOIN invoices si ON si.id = bt.suggested_invoice_id
-    LEFT JOIN students ss ON ss.id = si.student_id
-    LEFT JOIN invoices mi ON mi.id = bt.matched_invoice_id
-    WHERE bt.status = ?
-    ORDER BY bt.dated_on DESC
-    LIMIT 200
+// Summary cards — scoped to the date range, independent of the active tab
+$summary = $db->prepare("
+    SELECT
+      SUM(CASE WHEN amount > 0 THEN 1 ELSE 0 END) AS credit_count,
+      SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) AS credit_sum,
+      SUM(CASE WHEN amount < 0 THEN 1 ELSE 0 END) AS expense_count,
+      SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS expense_sum,
+      SUM(CASE WHEN status = 'matched' AND amount > 0 THEN 1 ELSE 0 END) AS matched_count,
+      SUM(CASE WHEN status = 'matched' AND amount > 0 THEN amount ELSE 0 END) AS matched_sum,
+      SUM(CASE WHEN status = 'unmatched' AND amount > 0 THEN 1 ELSE 0 END) AS unmatched_count,
+      SUM(CASE WHEN status = 'unmatched' AND amount > 0 THEN amount ELSE 0 END) AS unmatched_sum
+    FROM bank_transactions WHERE dated_on BETWEEN ? AND ?
 ");
-$rows->execute([$filter]);
-$rows = $rows->fetchAll();
+$summary->execute([$dateFrom, $dateTo]);
+$summary = $summary->fetch() ?: [];
+foreach (['credit_count','credit_sum','expense_count','expense_sum','matched_count','matched_sum','unmatched_count','unmatched_sum'] as $k) {
+    $summary[$k] = (float) ($summary[$k] ?? 0);
+}
 
-$counts = $db->query("SELECT status, COUNT(*) c FROM bank_transactions GROUP BY status")->fetchAll(PDO::FETCH_KEY_PAIR);
-
-// For the manual picker in each row
-$openInvoices = $db->query("
-    SELECT i.id, i.invoice_number, i.amount_due, CONCAT(s.first_name,' ',s.last_name) AS student_name
-    FROM invoices i JOIN students s ON s.id = i.student_id
-    WHERE i.status IN ('unpaid','overdue','partial')
-    ORDER BY i.due_date ASC
-")->fetchAll();
+// Tab counts (also scoped to the date range, for the nav badges)
+$ignoredStmt = $db->prepare("SELECT COUNT(*) FROM bank_transactions WHERE amount > 0 AND status = 'ignored' AND dated_on BETWEEN ? AND ?");
+$ignoredStmt->execute([$dateFrom, $dateTo]);
+$tabCounts = [
+    'unmatched' => (int) $summary['unmatched_count'],
+    'matched'   => (int) $summary['matched_count'],
+    'ignored'   => (int) $ignoredStmt->fetchColumn(),
+    'money_out' => (int) $summary['expense_count'],
+];
 
 $connected = FreeAgentService::isConnected() && getSetting('freeagent_bank_account_url') !== '';
 $lastSynced = getSetting('freeagent_last_synced_at');
@@ -158,20 +265,81 @@ require_once __DIR__ . '/../includes/header.php';
   </div>
 <?php endif; ?>
 
+<!-- Summary cards -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Total Credit</div>
+      <div class="kpi-value" style="color:#198754;font-size:1.4rem;" data-countup-money="<?= $summary['credit_sum'] ?>"><?= formatMoney($summary['credit_sum']) ?></div>
+      <div class="small text-muted mt-1"><?= (int) $summary['credit_count'] ?> transaction<?= $summary['credit_count'] == 1 ? '' : 's' ?></div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Total Expense</div>
+      <div class="kpi-value" style="color:#dc3545;font-size:1.4rem;" data-countup-money="<?= $summary['expense_sum'] ?>"><?= formatMoney($summary['expense_sum']) ?></div>
+      <div class="small text-muted mt-1"><?= (int) $summary['expense_count'] ?> transaction<?= $summary['expense_count'] == 1 ? '' : 's' ?></div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Total Matched</div>
+      <div class="kpi-value" style="color:var(--navy);font-size:1.4rem;" data-countup-money="<?= $summary['matched_sum'] ?>"><?= formatMoney($summary['matched_sum']) ?></div>
+      <div class="small text-muted mt-1"><?= (int) $summary['matched_count'] ?> transaction<?= $summary['matched_count'] == 1 ? '' : 's' ?></div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Total Unmatched</div>
+      <div class="kpi-value" style="color:var(--gold);font-size:1.4rem;" data-countup-money="<?= $summary['unmatched_sum'] ?>"><?= formatMoney($summary['unmatched_sum']) ?></div>
+      <div class="small text-muted mt-1"><?= (int) $summary['unmatched_count'] ?> transaction<?= $summary['unmatched_count'] == 1 ? '' : 's' ?></div>
+    </div>
+  </div>
+</div>
+
+<!-- Date range filter -->
+<div class="stat-card mb-3">
+  <div class="row g-2 align-items-end">
+    <div class="col-sm-3">
+      <label class="form-label small fw-600 mb-1">Date Range</label>
+      <select id="rangeSelect" class="form-select form-select-sm" onchange="document.getElementById('customRangeRow').classList.toggle('d-none', this.value!=='custom'); if(this.value!=='custom') applyBankTxFilters();">
+        <?php foreach (['today'=>'Today','yesterday'=>'Yesterday','7days'=>'Last 7 days','month'=>'This month','custom'=>'Custom range'] as $k=>$l): ?>
+          <option value="<?= $k ?>" <?= $range===$k?'selected':'' ?>><?= $l ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+    <div id="customRangeRow" class="col-sm-5 d-flex gap-2 <?= $range==='custom'?'':'d-none' ?>">
+      <div class="flex-grow-1">
+        <label class="form-label small fw-600 mb-1">From</label>
+        <input type="date" id="rangeFrom" class="form-control form-control-sm" value="<?= h($dateFrom) ?>">
+      </div>
+      <div class="flex-grow-1">
+        <label class="form-label small fw-600 mb-1">To</label>
+        <input type="date" id="rangeTo" class="form-control form-control-sm" value="<?= h($dateTo) ?>">
+      </div>
+      <div class="align-self-end">
+        <button type="button" class="btn btn-sm btn-dark" onclick="applyBankTxFilters();">Apply</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <ul class="nav nav-tabs mb-3">
-  <?php foreach (['unmatched'=>'Needs Review','matched'=>'Matched','ignored'=>'Ignored'] as $k=>$label): ?>
+  <?php foreach (['unmatched'=>'Needs Review','matched'=>'Matched','ignored'=>'Ignored','money_out'=>'Money Out'] as $k=>$label): ?>
     <li class="nav-item">
-      <a class="nav-link <?= $filter===$k?'active':'' ?>" href="?status=<?= $k ?>">
-        <?= $label ?> <span class="badge bg-secondary ms-1"><?= (int)($counts[$k] ?? 0) ?></span>
+      <a class="nav-link js-bank-tab <?= $filter===$k?'active':'' ?>" data-status="<?= $k ?>" href="#">
+        <?= $label ?> <span class="badge bg-secondary ms-1"><?= (int)($tabCounts[$k] ?? 0) ?></span>
       </a>
     </li>
   <?php endforeach; ?>
 </ul>
 
 <div class="tpa-table table-responsive">
-  <table class="table table-hover mb-0" style="font-size:.86rem;">
+  <table class="table table-hover mb-0 dt-table-ajax" style="font-size:.86rem;"
+         data-ajax-url="?ajax=1&status=<?= $filter ?>&range=<?= h($range) ?>&from=<?= h($dateFrom) ?>&to=<?= h($dateTo) ?>" data-id-col="0">
     <thead>
       <tr>
+        <th class="d-none">ID</th>
         <th>Date</th>
         <th>Amount</th>
         <th>Bank Description</th>
@@ -179,65 +347,36 @@ require_once __DIR__ . '/../includes/header.php';
         <?php if ($filter === 'unmatched'): ?><th class="pe-3">Action</th><?php endif; ?>
       </tr>
     </thead>
-    <tbody>
-      <?php foreach ($rows as $r): ?>
-        <?php $isExpense = (float) $r['amount'] < 0; ?>
-        <tr>
-          <td class="text-nowrap"><?= formatDate($r['dated_on']) ?></td>
-          <td class="fw-700 <?= $isExpense ? 'text-danger' : 'text-success' ?>"><?= formatMoney($r['amount']) ?></td>
-          <td class="text-muted"><?= h($r['description'] ?? '') ?></td>
-          <td>
-            <?php if ($isExpense && $filter === 'unmatched'): ?>
-              <span class="badge bg-warning text-dark">Money out — review as expense/refund</span>
-            <?php elseif ($filter === 'matched' && $r['matched_invoice_number']): ?>
-              <span class="badge bg-success"><?= h($r['matched_invoice_number']) ?></span>
-            <?php elseif ($r['suggested_invoice_id']): ?>
-              <span class="badge bg-info text-dark"><?= h($r['suggested_invoice_number']) ?></span>
-              <span class="text-muted small d-block"><?= h($r['suggested_student_name']) ?> — <?= formatMoney($r['suggested_amount_due']) ?> (<?= h($r['match_confidence'] ?? '') ?>)</span>
-            <?php else: ?>
-              <span class="text-muted">—</span>
-            <?php endif; ?>
-          </td>
-          <?php if ($filter === 'unmatched'): ?>
-          <td class="pe-3">
-            <?php if ($isExpense): ?>
-              <form method="POST" class="d-flex gap-1 align-items-center">
-                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-                <input type="hidden" name="tx_id" value="<?= (int)$r['id'] ?>">
-                <button type="submit" name="action" value="acknowledge" class="btn btn-sm btn-outline-dark py-0" style="font-size:.75rem;" data-confirm="Acknowledge this as an expense/refund? It will move to Ignored.">Acknowledge</button>
-              </form>
-            <?php else: ?>
-              <form method="POST" class="d-flex gap-1 align-items-center flex-wrap">
-                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-                <input type="hidden" name="tx_id" value="<?= (int)$r['id'] ?>">
-                <select name="invoice_id" class="form-select form-select-sm" style="width:auto;max-width:220px;">
-                  <option value="">Select invoice…</option>
-                  <?php foreach ($openInvoices as $inv): ?>
-                    <option value="<?= $inv['id'] ?>" <?= $inv['id']==$r['suggested_invoice_id']?'selected':'' ?>>
-                      <?= h($inv['invoice_number']) ?> — <?= h($inv['student_name']) ?> — <?= formatMoney($inv['amount_due']) ?>
-                    </option>
-                  <?php endforeach; ?>
-                </select>
-                <?php if (!$r['suggested_invoice_id'] || !in_array($r['match_confidence'], ['reference','student_ref'], true)): ?>
-                  <span class="small text-muted d-flex align-items-center gap-1" title="Save this payer's description so future transfers match automatically without a reference">
-                    <input type="checkbox" name="remember_payer" value="1" id="remember-<?= (int)$r['id'] ?>" class="form-check-input mt-0">
-                    <label for="remember-<?= (int)$r['id'] ?>" class="form-check-label mb-0">Remember payer</label>
-                    <input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:140px;" placeholder="e.g. part of name" value="<?= h($r['description'] ?? '') ?>">
-                  </span>
-                <?php endif; ?>
-                <button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Match</button>
-                <button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" data-confirm="Ignore this transaction? It won't be suggested again.">Ignore</button>
-              </form>
-            <?php endif; ?>
-          </td>
-          <?php endif; ?>
-        </tr>
-      <?php endforeach; ?>
-      <?php if (empty($rows)): ?>
-        <tr><td colspan="5" class="text-center text-muted py-4">Nothing here.</td></tr>
-      <?php endif; ?>
-    </tbody>
+    <tbody></tbody>
   </table>
 </div>
 
-<?php require_once __DIR__ . '/../includes/footer.php'; ?>
+<?php
+$extra_js = <<<'JS'
+<script>
+document.querySelectorAll('.js-bank-tab').forEach(tab => {
+  tab.addEventListener('click', function (e) {
+    e.preventDefault();
+    const params = new URLSearchParams(window.location.search);
+    params.set('status', this.dataset.status);
+    window.location.search = params.toString();
+  });
+});
+
+function applyBankTxFilters() {
+  const params = new URLSearchParams(window.location.search);
+  const range = document.getElementById('rangeSelect').value;
+  params.set('range', range);
+  if (range === 'custom') {
+    params.set('from', document.getElementById('rangeFrom').value);
+    params.set('to', document.getElementById('rangeTo').value);
+  } else {
+    params.delete('from');
+    params.delete('to');
+  }
+  window.location.search = params.toString();
+}
+</script>
+JS;
+require_once __DIR__ . '/../includes/footer.php';
+?>

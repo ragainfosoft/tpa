@@ -3,9 +3,19 @@
 // TPA IMS — Add New Lead
 // =====================================================
 
+$isAjax = isset($_REQUEST['ajax']) && $_REQUEST['ajax'] === '1';
+
 $page_title   = 'Add Lead';
 $page_section = 'leads';
-require_once __DIR__ . '/../includes/header.php';
+if (!$isAjax) {
+    require_once __DIR__ . '/../includes/header.php';
+} else {
+    require_once __DIR__ . '/../includes/auth.php';
+    require_once __DIR__ . '/../includes/functions.php';
+    require_once __DIR__ . '/../includes/helpers.php';
+    startSecureSession();
+    requireLogin();
+}
 
 $db = getDB();
 $errors = [];
@@ -39,23 +49,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $newId = $db->lastInsertId();
         logActivity('lead_added', "New lead #$newId: $name");
         setFlash('success', "Lead for $name added successfully.");
+        if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true, 'id' => $newId]); exit; }
         header('Location: view.php?id=' . $newId);
+        exit;
+    } elseif ($isAjax) {
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => false, 'errors' => $errors]);
         exit;
     }
 }
 
 $staffList = $db->query('SELECT id, name FROM users WHERE role IN ("admin","staff","branch_manager") AND is_active = 1 ORDER BY name')->fetchAll();
-require_once __DIR__ . '/../includes/helpers.php';
 $branches    = getBranchNames(true);
 $programmes  = getProgrammes();
 $leadSources = getLeadSources();
 $yearGroups  = getYearGroups();
 ?>
 
+<?php if (!$isAjax): ?>
 <div class="page-header">
   <h1><i class="bi bi-person-plus me-2" style="color:var(--gold);"></i>Add New Lead</h1>
   <a href="index.php" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back</a>
 </div>
+<?php endif; ?>
 
 <?php if ($errors): ?>
   <div class="alert alert-danger"><ul class="mb-0"><?php foreach ($errors as $e) echo '<li>'.h($e).'</li>'; ?></ul></div>
@@ -185,4 +201,4 @@ $yearGroups  = getYearGroups();
 </div>
 </div>
 
-<?php require_once __DIR__ . '/../includes/footer.php'; ?>
+<?php if (!$isAjax) require_once __DIR__ . '/../includes/footer.php'; ?>

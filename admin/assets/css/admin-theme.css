@@ -19,6 +19,21 @@
   --bs-card-border-color: #e7e9ee;
   --bs-focus-ring-color: rgba(245,166,35,.25);
 
+  /* Bootstrap's own :root block hardcodes these as literal hex, independent
+     of --bs-primary, so the stock #0d6efd blue survives on plain <a> tags,
+     DataTables pagination, and dropdown active states unless overridden here
+     too — this block loads after bootstrap.min.css so it wins the cascade. */
+  --bs-link-color: var(--navy);
+  --bs-link-color-rgb: 10,22,40;
+  --bs-link-hover-color: var(--gold);
+  --bs-link-hover-color-rgb: 245,166,35;
+  --bs-pagination-color: var(--navy);
+  --bs-pagination-hover-color: var(--navy);
+  --bs-pagination-active-bg: var(--navy);
+  --bs-pagination-active-border-color: var(--navy);
+  --bs-pagination-focus-color: var(--navy);
+  --bs-pagination-focus-box-shadow: 0 0 0 .25rem rgba(245,166,35,.25);
+
   /* New design tokens */
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', monospace;

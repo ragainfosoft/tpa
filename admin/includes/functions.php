@@ -74,6 +74,7 @@ function leadStatusBadge(string $status): string {
         'assessment_booked' => 'badge bg-purple text-white',
         'enrolled'          => 'badge bg-success',
         'lost'              => 'badge bg-secondary',
+        'spam'              => 'badge bg-dark',
     ];
     $class = $map[$status] ?? 'badge bg-secondary';
     return '<span class="' . $class . '">' . h(str_replace('_', ' ', ucfirst($status))) . '</span>';

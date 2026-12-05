@@ -3,9 +3,19 @@
 // TPA IMS — Add Student
 // =====================================================
 
+$isAjax = isset($_REQUEST['ajax']) && $_REQUEST['ajax'] === '1';
+
 $page_title   = 'Add Student';
 $page_section = 'students';
-require_once __DIR__ . '/../includes/header.php';
+if (!$isAjax) {
+    require_once __DIR__ . '/../includes/header.php';
+} else {
+    require_once __DIR__ . '/../includes/auth.php';
+    require_once __DIR__ . '/../includes/functions.php';
+    require_once __DIR__ . '/../includes/helpers.php';
+    startSecureSession();
+    requireLogin();
+}
 
 $branches   = getBranchNames(false);
 $yearGroups = getYearGroups();
@@ -62,15 +72,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         logActivity('student_created', "Student $ref — {$data['first_name']} {$data['last_name']}");
         setFlash('success', "Student {$data['first_name']} {$data['last_name']} ($ref) added successfully. Parent portal account ensured.");
+        if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true, 'id' => $studentId]); exit; }
         header('Location: index.php'); exit;
+    } elseif ($isAjax) {
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => false, 'errors' => $errors]);
+        exit;
     }
 }
 ?>
 
+<?php if (!$isAjax): ?>
 <div class="page-header">
   <h1><i class="bi bi-person-plus me-2" style="color:var(--gold);"></i>Add New Student</h1>
   <a href="index.php" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back</a>
 </div>
+<?php endif; ?>
 
 <?php if ($errors): ?>
   <div class="alert alert-danger"><ul class="mb-0"><?php foreach ($errors as $e): ?><li><?= h($e) ?></li><?php endforeach; ?></ul></div>
@@ -182,4 +199,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   </div>
 </form>
 
-<?php require_once __DIR__ . '/../includes/footer.php'; ?>
+<?php if (!$isAjax) require_once __DIR__ . '/../includes/footer.php'; ?>

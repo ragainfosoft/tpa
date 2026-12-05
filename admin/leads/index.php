@@ -26,39 +26,30 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
     require_once __DIR__ . '/../includes/datatable-helper.php';
     handleDataTableRequest(
         $db,
-        "SELECT l.id, l.name, l.email, l.phone, l.whatsapp, l.emergency_phone, l.child_name, l.child_year,
-                l.course_interest, l.centre, l.source, l.status, l.next_followup_date,
-                COALESCE(u.name,'—') AS assigned_name
-         FROM leads l LEFT JOIN users u ON l.assigned_to = u.id WHERE $where",
+        "SELECT l.id, l.name, l.email, l.phone, l.child_name, l.child_year,
+                l.course_interest, l.centre, l.source, l.status, l.next_followup_date, l.created_at
+         FROM leads l WHERE $where",
         $params,
-        ['l.name', 'l.child_name', 'l.course_interest', 'l.centre', 'l.source', 'l.status', 'l.next_followup_date', 'assigned_name'],
+        ['l.id', 'l.name', 'l.child_name', 'l.course_interest', 'l.centre', 'l.source', 'l.status', 'l.created_at', 'l.next_followup_date'],
         function (array $l): array {
-            $contactBtn = '';
-            if ($l['whatsapp'] ?? $l['phone']) {
-                $contactBtn = ' <a href="' . h(waLink($l['whatsapp'] ?: $l['phone'])) . '" target="_blank" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;"><i class="bi bi-whatsapp"></i></a>';
-            }
-            $emergency = '';
-            if (!empty($l['emergency_phone']) && $l['emergency_phone'] !== ($l['phone'] ?? '')) {
-                $emergency = '<div class="small text-muted"><i class="bi bi-telephone-plus me-1"></i>Emergency: ' . h($l['emergency_phone']) . '</div>';
-            }
             $followUp = '<span class="text-muted small">—</span>';
             if ($l['next_followup_date']) {
                 $over = $l['next_followup_date'] < date('Y-m-d');
                 $followUp = '<span class="' . ($over ? 'text-danger fw-700' : '') . ' small">' . formatDate($l['next_followup_date']) . '</span>';
             }
             return [
-                '<div class="fw-600">' . h($l['name']) . '</div><div class="small text-muted">' . h($l['email'] ?? '') . ' ' . h($l['phone'] ?? '') . '</div>' . $emergency,
+                (string) $l['id'],
+                '<div class="fw-600">' . h($l['name']) . '</div><div class="small text-muted">' . h($l['email'] ?? '') . ' ' . h($l['phone'] ?? '') . '</div>',
                 h($l['child_name'] ?? '—') . ' <span class="badge bg-light text-dark border">' . h($l['child_year'] ?? '') . '</span>',
                 h($l['course_interest'] ?? '—'),
                 h($l['centre'] ?? '—'),
                 '<span class="badge bg-light text-dark border">' . h($l['source'] ?? '') . '</span>',
                 leadStatusBadge($l['status']),
+                '<span class="small text-muted">' . formatDate($l['created_at']) . '</span>',
                 $followUp,
-                '<span class="small">' . h($l['assigned_name']) . '</span>',
-                '<a href="view.php?id=' . (int) $l['id'] . '" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem;">View</a>' . $contactBtn,
             ];
         },
-        'l.id DESC'
+        'l.created_at DESC'
     );
 }
 
@@ -78,8 +69,17 @@ $columns = [
     'lost'              => ['label' => 'Lost',              'color' => '#6c757d'],
 ];
 
+// All statuses, including spam, for the table-view filter dropdown and KPI cards
+$allStatuses = $columns + ['spam' => ['label' => 'Spam', 'color' => '#343a40']];
+
 // Fetch all active staff for assign (include branch managers)
 $staffList = $db->query('SELECT id, name FROM users WHERE role IN ("admin","staff","branch_manager") AND is_active = 1 ORDER BY name')->fetchAll();
+
+// Lookups for the embedded Add Lead modal (same helpers add.php uses)
+$branches    = getBranchNames(true);
+$programmes  = getProgrammes();
+$leadSources = getLeadSources();
+$yearGroups  = getYearGroups();
 
 // View toggle
 $view = $_GET['view'] ?? '';
@@ -100,13 +100,19 @@ $countStmt = $db->prepare("SELECT COUNT(*) FROM leads l WHERE $where");
 $countStmt->execute($params);
 $total = (int) $countStmt->fetchColumn();
 
+// KPI counts — one query, all statuses, defaulting missing ones to 0
+$statusCounts = array_fill_keys(array_keys($allStatuses), 0);
+foreach ($db->query('SELECT status, COUNT(*) c FROM leads GROUP BY status')->fetchAll() as $row) {
+    if (isset($statusCounts[$row['status']])) $statusCounts[$row['status']] = (int) $row['c'];
+}
+
 // Kanban data
 $kanbanData = [];
 foreach (array_keys($columns) as $s) $kanbanData[$s] = [];
 
 $allLeads = $db->query("SELECT l.*, u.name as assigned_name FROM leads l
     LEFT JOIN users u ON l.assigned_to = u.id
-    WHERE status NOT IN ('enrolled','lost')
+    WHERE status NOT IN ('enrolled','lost','spam')
     ORDER BY FIELD(status,'new','contacted','follow_up','assessment_booked'), created_at DESC")->fetchAll();
 foreach ($allLeads as $l) $kanbanData[$l['status']][] = $l;
 
@@ -136,8 +142,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
       <a href="?view=kanban" class="btn <?= $view==='kanban'?'btn-dark':'btn-outline-secondary' ?>"><i class="bi bi-columns-gap me-1"></i>Kanban</a>
       <a href="?view=table" class="btn <?= $view==='table'?'btn-dark':'btn-outline-secondary' ?>"><i class="bi bi-table me-1"></i>Table</a>
     </div>
-    <a href="add.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>New Lead</a>
+    <button type="button" class="btn btn-sm btn-dark" data-bs-toggle="modal" data-bs-target="#addLeadModal"><i class="bi bi-plus-lg me-1"></i>New Lead</button>
   </div>
+</div>
+
+<!-- KPI cards — click filters the table view by that status -->
+<div class="row g-3 mb-4">
+  <?php foreach ($allStatuses as $status => $col): ?>
+    <div class="col-6 col-md-4 col-lg">
+      <a href="?view=table&status=<?= $status ?>" class="text-decoration-none">
+        <div class="kpi-card">
+          <div class="kpi-label"><?= h($col['label']) ?></div>
+          <div class="kpi-value" data-countup="<?= $statusCounts[$status] ?>" style="color:<?= $col['color'] ?>;"><?= $statusCounts[$status] ?></div>
+        </div>
+      </a>
+    </div>
+  <?php endforeach; ?>
 </div>
 
 <?php if ($view === 'kanban'): ?>
@@ -161,7 +181,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
           $avatarBg = $avatarColors[$status] ?? '#0A1628';
           $over = $l['next_followup_date'] && $l['next_followup_date'] < date('Y-m-d');
         ?>
-          <div class="kanban-card" data-id="<?= $l['id'] ?>" draggable="true" style="border-left-color:<?= $col['color'] ?>;">
+          <div class="kanban-card js-open-lead" data-id="<?= $l['id'] ?>" draggable="true" style="border-left-color:<?= $col['color'] ?>;cursor:pointer;">
             <div class="d-flex align-items-center gap-2 mb-2">
               <div class="kanban-avatar" style="background:<?= $avatarBg ?>;"><?= h($initials) ?></div>
               <span class="kanban-name"><?= h($l['name']) ?></span>
@@ -184,9 +204,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
               <span class="kanban-time"><?= timeAgo($l['created_at']) ?></span>
               <div class="kanban-actions">
                 <?php if ($l['whatsapp'] ?? $l['phone']): ?>
-                  <a href="<?= h(waLink($l['whatsapp'] ?: $l['phone'])) ?>" target="_blank" class="btn btn-xs py-0 px-1 btn-success" style="font-size:.7rem;" title="WhatsApp"><i class="bi bi-whatsapp"></i></a>
+                  <a href="<?= h(waLink($l['whatsapp'] ?: $l['phone'])) ?>" target="_blank" class="btn btn-xs py-0 px-1 btn-success" style="font-size:.7rem;" title="WhatsApp" onclick="event.stopPropagation()"><i class="bi bi-whatsapp"></i></a>
                 <?php endif; ?>
-                <a href="view.php?id=<?= $l['id'] ?>" class="btn btn-xs py-0 px-1 btn-outline-secondary" style="font-size:.7rem;" title="View"><i class="bi bi-eye"></i></a>
               </div>
             </div>
           </div>
@@ -201,11 +220,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
 <!-- ── TABLE VIEW ─────────────────────────────────── -->
 <div class="stat-card mb-3">
   <div class="row g-2 align-items-end">
-    <div class="col-sm-4"><input type="search" data-dt-filter="q" class="form-control form-control-sm" placeholder="Search name, email, phone…" value="<?= h($search) ?>"></div>
+    <div class="col-sm-4">
+      <div class="position-relative">
+        <input type="search" data-dt-filter="q" id="leadSearch" class="form-control form-control-sm" placeholder="Search name, email, phone…" value="<?= h($search) ?>" style="padding-right:28px;">
+        <button type="button" id="leadSearchClear" class="btn btn-sm p-0 position-absolute top-50 end-0 translate-middle-y me-2 text-muted" style="border:none;background:none;<?= $search ? '' : 'display:none;' ?>" title="Clear search" onclick="document.getElementById('leadSearch').value='';document.getElementById('leadSearch').dispatchEvent(new Event('input'));this.style.display='none';"><i class="bi bi-x-circle-fill"></i></button>
+      </div>
+    </div>
     <div class="col-sm-2">
       <select data-dt-filter="status" class="form-select form-select-sm">
         <option value="">All statuses</option>
-        <?php foreach ($columns as $s => $c): ?><option value="<?= $s ?>" <?= $fStatus===$s?'selected':'' ?>><?= $c['label'] ?></option><?php endforeach; ?>
+        <?php foreach ($allStatuses as $s => $c): ?><option value="<?= $s ?>" <?= $fStatus===$s?'selected':'' ?>><?= $c['label'] ?></option><?php endforeach; ?>
       </select>
     </div>
     <div class="col-sm-2">
@@ -216,18 +240,139 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
         <?php endforeach; ?>
       </select>
     </div>
-    <div class="col-sm-auto"><a href="index.php?view=table" class="btn btn-sm btn-outline-secondary">Clear</a></div>
+    <div class="col-sm-auto"><a href="index.php?view=table" class="btn btn-sm btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Clear</a></div>
   </div>
 </div>
 
 <div class="tpa-table table-responsive mb-3">
-  <table class="table table-hover mb-0 dt-table-ajax" data-ajax-url="?view=table&ajax=1">
-    <thead><tr><th>Name / Contact</th><th>Child</th><th>Course</th><th>Centre</th><th>Source</th><th>Status</th><th>Follow-Up</th><th>Assigned</th><th></th></tr></thead>
+  <table class="table table-hover mb-0 dt-table-ajax" data-ajax-url="?view=table&ajax=1" data-id-col="0" data-order-col="7" data-order-dir="desc" data-row-modal="#leadViewModal" data-row-modal-url="view.php?id=__ID__&ajax=1">
+    <thead><tr><th class="d-none">ID</th><th>Name / Contact</th><th>Child</th><th>Course</th><th>Centre</th><th>Source</th><th>Status</th><th>Lead Date</th><th>Follow-Up</th></tr></thead>
     <tbody></tbody>
   </table>
 </div>
 
 <?php endif; ?>
+
+<!-- ── New Lead Modal ───────────────────────────────── -->
+<div class="modal fade" id="addLeadModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header bg-light">
+        <h5 class="modal-title fw-700"><i class="bi bi-person-plus me-2"></i>New Lead</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <form id="addLeadForm">
+        <div class="modal-body">
+          <div id="addLeadErrors" class="alert alert-danger d-none"></div>
+
+          <h6 class="fw-700 mb-3 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Parent / Guardian Details</h6>
+          <div class="row g-3 mb-4">
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Full Name *</label>
+              <input type="text" name="name" class="form-control" required placeholder="Jane Smith">
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Email</label>
+              <input type="email" name="email" class="form-control" placeholder="jane@example.com">
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Phone *</label>
+              <input type="tel" name="phone" class="form-control" placeholder="07xxx xxxxxx">
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">WhatsApp <span class="text-muted fw-400">(if different)</span></label>
+              <input type="tel" name="whatsapp" class="form-control" placeholder="07xxx xxxxxx">
+            </div>
+            <div class="col-sm-4">
+              <label class="form-label fw-600 small">Mother's Number <span class="text-muted fw-400">(optional)</span></label>
+              <input type="tel" name="mother_phone" class="form-control" placeholder="07xxx xxxxxx">
+            </div>
+            <div class="col-sm-4">
+              <label class="form-label fw-600 small">Father's Number <span class="text-muted fw-400">(optional)</span></label>
+              <input type="tel" name="father_phone" class="form-control" placeholder="07xxx xxxxxx">
+            </div>
+            <div class="col-sm-4">
+              <label class="form-label fw-600 small">Caretaker / Emergency</label>
+              <input type="tel" name="emergency_phone" class="form-control" placeholder="07xxx xxxxxx">
+            </div>
+          </div>
+
+          <h6 class="fw-700 mb-3 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">Child Details</h6>
+          <div class="row g-3 mb-4">
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Child's Name</label>
+              <input type="text" name="child_name" class="form-control" placeholder="First name">
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Year Group</label>
+              <select name="child_year" class="form-select">
+                <option value="">Select…</option>
+                <?php foreach ($yearGroups as $yg): ?><option value="<?= $yg ?>"><?= $yg ?></option><?php endforeach; ?>
+              </select>
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Course Interest</label>
+              <select name="course_interest" class="form-select">
+                <option value="">Select…</option>
+                <?php foreach ($programmes as $p): ?>
+                  <option value="<?= h($p['name']) ?>"><?= h($p['name']) ?><?= $p['year_range'] ? ' ('.$p['year_range'].')' : '' ?></option>
+                <?php endforeach; ?>
+              </select>
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Preferred Centre</label>
+              <select name="centre" class="form-select">
+                <?php foreach ($branches as $c): ?><option value="<?= h($c) ?>"><?= h($c) ?></option><?php endforeach; ?>
+              </select>
+            </div>
+          </div>
+
+          <h6 class="fw-700 mb-3 text-uppercase" style="font-size:.7rem;letter-spacing:.1em;color:#888;">CRM Details</h6>
+          <div class="row g-3">
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Source</label>
+              <select name="source" class="form-select">
+                <?php foreach ($leadSources as $s): ?><option value="<?= h($s) ?>"><?= h($s) ?></option><?php endforeach; ?>
+              </select>
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Assign To</label>
+              <select name="assigned_to" class="form-select">
+                <option value="">Unassigned</option>
+                <?php foreach ($staffList as $s): ?><option value="<?= $s['id'] ?>"><?= h($s['name']) ?></option><?php endforeach; ?>
+              </select>
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label fw-600 small">Next Follow-Up Date</label>
+              <input type="date" name="next_followup_date" class="form-control" min="<?= date('Y-m-d') ?>">
+            </div>
+            <div class="col-12">
+              <label class="form-label fw-600 small">Notes</label>
+              <textarea name="notes" class="form-control" rows="2" placeholder="Any additional information…"></textarea>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer bg-light">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-dark"><i class="bi bi-check-lg me-1"></i>Save Lead</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- ── View Lead Modal (content loaded via fetch) ──── -->
+<div class="modal fade" id="leadViewModal" tabindex="-1">
+  <div class="modal-dialog modal-xl">
+    <div class="modal-content">
+      <div class="modal-header bg-light">
+        <h5 class="modal-title fw-700">Lead Detail</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body"></div>
+    </div>
+  </div>
+</div>
 
 <?php
 $extra_js = <<<'JS'
@@ -251,6 +396,50 @@ document.querySelectorAll('.kanban-drop').forEach(zone => {
     }
   });
 });
+
+// ── Kanban card click opens the same View modal used by the table ──
+document.querySelectorAll('.js-open-lead').forEach(card => {
+  card.addEventListener('click', function () {
+    const modalEl = document.getElementById('leadViewModal');
+    const body = modalEl.querySelector('.modal-body');
+    body.innerHTML = '<div class="text-center py-5"><div class="spinner-border" style="color:var(--navy);"></div></div>';
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    fetch('view.php?id=' + this.dataset.id + '&ajax=1').then(r => r.text()).then(html => { body.innerHTML = html; });
+  });
+});
+
+// ── New Lead modal — submit via fetch, keep the modal in context ──
+document.getElementById('addLeadForm').addEventListener('submit', function (e) {
+  e.preventDefault();
+  const form = this;
+  const errBox = document.getElementById('addLeadErrors');
+  errBox.classList.add('d-none');
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+  const fd = new FormData(form);
+  fd.append('csrf_token', csrf);
+  fetch('add.php?ajax=1', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(data => {
+      if (data.ok) {
+        bootstrap.Modal.getInstance(document.getElementById('addLeadModal')).hide();
+        form.reset();
+        if (window.showToast) showToast('Lead added successfully.', 'success');
+        $('.dt-table-ajax').each(function () { $(this).DataTable().ajax.reload(); });
+      } else {
+        errBox.innerHTML = (data.errors || ['Please check the form and try again.']).map(e => '<div>' + e + '</div>').join('');
+        errBox.classList.remove('d-none');
+      }
+    })
+    .catch(() => { errBox.textContent = 'Something went wrong. Please try again.'; errBox.classList.remove('d-none'); });
+});
+
+// Search-clear icon visibility
+const leadSearchEl = document.getElementById('leadSearch');
+if (leadSearchEl) {
+  leadSearchEl.addEventListener('input', function () {
+    document.getElementById('leadSearchClear').style.display = this.value ? '' : 'none';
+  });
+}
 </script>
 JS;
 require_once __DIR__ . '/../includes/footer.php';

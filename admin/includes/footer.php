@@ -131,7 +131,7 @@ document.addEventListener('DOMContentLoaded', () => {
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.dt-table').forEach(el => {
     $(el).DataTable({
-      pageLength: 25, order: [], responsive: true,
+      pageLength: 50, order: [], responsive: true,
       language: { emptyTable: '<div class="empty-state"><i class="bi bi-inbox"></i><p>No records found</p></div>' }
     });
   });
@@ -140,8 +140,9 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.dt-table-ajax').forEach(el => {
     const $t = $(el);
     const orderCol = el.dataset.orderCol;
+    const idCol = el.dataset.idCol !== undefined ? parseInt(el.dataset.idCol, 10) : null;
     const table = $t.DataTable({
-      processing: true, serverSide: true, pageLength: 25, responsive: true,
+      processing: true, serverSide: true, pageLength: 50, responsive: true,
       order: orderCol !== undefined ? [[parseInt(orderCol, 10), el.dataset.orderDir || 'asc']] : [],
       ajax: {
         url: $t.data('ajax-url'),
@@ -152,6 +153,12 @@ document.addEventListener('DOMContentLoaded', () => {
       language: {
         processing: '<div class="dt-skeleton-row"><div class="dt-skeleton-cell"></div><div class="dt-skeleton-cell"></div><div class="dt-skeleton-cell"></div></div>',
         emptyTable: '<div class="empty-state"><i class="bi bi-inbox"></i><p>No records found</p></div>'
+      },
+      createdRow: function (row, data) {
+        if (idCol !== null && data[idCol] !== undefined) {
+          row.setAttribute('data-id', data[idCol]);
+          if (el.dataset.rowModal) row.style.cursor = 'pointer';
+        }
       }
     });
     if (window.autoAnimate) {
@@ -162,6 +169,27 @@ document.addEventListener('DOMContentLoaded', () => {
       f.addEventListener('input', () => { clearTimeout(debounceTimer); debounceTimer = setTimeout(() => table.ajax.reload(), 300); });
       f.addEventListener('change', () => table.ajax.reload());
     });
+  });
+
+  // Row-click-to-modal: a .dt-table-ajax table with data-row-modal="#selector"
+  // and data-row-modal-url="partial.php?id=__ID__&ajax=1" opens that modal and
+  // loads its body from the templated URL when a row (outside its own
+  // buttons/links) is clicked. data-id-col tells the table above which column
+  // index holds the row's primary key.
+  document.addEventListener('click', e => {
+    const row = e.target.closest('.dt-table-ajax tr[data-id]');
+    if (!row || e.target.closest('a,button,.btn,input,select')) return;
+    const tbl = row.closest('table[data-row-modal]');
+    if (!tbl) return;
+    const modalEl = document.querySelector(tbl.dataset.rowModal);
+    if (!modalEl || !window.bootstrap) return;
+    const body = modalEl.querySelector('.modal-body') || modalEl;
+    body.innerHTML = '<div class="text-center py-5"><div class="spinner-border" style="color:var(--navy);"></div></div>';
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    fetch(tbl.dataset.rowModalUrl.replace('__ID__', row.dataset.id))
+      .then(r => r.text())
+      .then(html => { body.innerHTML = html; })
+      .catch(() => { body.innerHTML = '<div class="alert alert-danger m-3">Failed to load.</div>'; });
   });
 
   // Auto-animate on plain filter-bar containers (non-table interactions)

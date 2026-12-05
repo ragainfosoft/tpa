@@ -24,14 +24,20 @@ if (isset($_GET['action']) && $_GET['action'] === 'delete') {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     $studentId = (int)$_POST['student_id'];
-    $structureId = (int)$_POST['fee_structure_id'];
-    $nextDate = $_POST['next_invoice_date'];
-    $method = $_POST['payment_method'] ?? 'bacs';
-    $auto = isset($_POST['auto_generate']) ? 1 : 0;
+    $amount    = (float)($_POST['amount'] ?? 0);
+    $frequency = $_POST['frequency'] ?? 'monthly';
+    $nextDate  = $_POST['next_invoice_date'];
+    $method    = $_POST['payment_method'] ?? 'bacs';
+    $auto      = isset($_POST['auto_generate']) ? 1 : 0;
 
-    if ($studentId && $structureId && $nextDate) {
-        $db->prepare('INSERT INTO student_payment_schedules (student_id, fee_structure_id, start_date, next_invoice_date, payment_method, auto_generate) VALUES (?, ?, CURDATE(), ?, ?, ?)')
-           ->execute([$studentId, $structureId, $nextDate, $method, $auto]);
+    $validFrequencies = ['per_session','weekly','fortnightly','monthly','half_termly','termly','annual','custom'];
+    if (!in_array($frequency, $validFrequencies, true)) $frequency = 'monthly';
+
+    if ($studentId && $amount > 0 && $nextDate) {
+        // Enforce one active plan per student — a new plan replaces any existing one.
+        $db->prepare('UPDATE student_payment_schedules SET is_active=0 WHERE student_id=? AND is_active=1')->execute([$studentId]);
+        $db->prepare('INSERT INTO student_payment_schedules (student_id, amount, frequency, start_date, next_invoice_date, payment_method, auto_generate) VALUES (?, ?, ?, CURDATE(), ?, ?, ?)')
+           ->execute([$studentId, $amount, $frequency, $nextDate, $method, $auto]);
         setFlash('success', 'Recurring payment plan enabled.');
     } else {
         setFlash('danger', 'Please fill all required fields.');

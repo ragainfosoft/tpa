@@ -26,7 +26,6 @@ try {
     $_badgeCounts['leads']     = (int)$db_h->query('SELECT COUNT(*) FROM leads WHERE status NOT IN ("enrolled","lost")')->fetchColumn();
     $_badgeCounts['fees']      = (int)$db_h->query('SELECT COUNT(*) FROM invoices WHERE status="overdue"')->fetchColumn();
     $_badgeCounts['reminders'] = (int)$db_h->query('SELECT COUNT(*) FROM invoices WHERE status IN ("unpaid","overdue") AND (reminder_sent_at IS NULL OR DATE(reminder_sent_at) < DATE_SUB(CURDATE(),INTERVAL 6 DAY))')->fetchColumn();
-    $_badgeCounts['unmatched'] = (int)$db_h->query('SELECT COUNT(*) FROM payments WHERE reconciled=0')->fetchColumn();
     $_badgeCounts['assessments'] = 0;
 } catch (Exception $e) { $_badgeCounts = []; }
 
@@ -41,7 +40,6 @@ $menu = [
     ['icon' => 'calendar-check',  'label' => 'Attendance',       'href' => SITE_URL . '/attendance/index.php',        'section' => 'attendance',   'roles' => ['admin','staff']],
     ['icon' => 'receipt',         'label' => 'Fees',             'href' => SITE_URL . '/fees/index.php',              'section' => 'fees',         'roles' => ['admin','staff'], 'badge' => $_badgeCounts['fees'] ?? 0],
     ['icon' => 'bell',            'label' => 'Reminders',        'href' => SITE_URL . '/reminders/index.php',         'section' => 'reminders',    'roles' => ['admin','staff'], 'badge' => $_badgeCounts['reminders'] ?? 0],
-    ['icon' => 'arrow-left-right','label' => 'Reconciliation',   'href' => SITE_URL . '/payments/reconcile.php',      'section' => 'reconcile',    'roles' => ['admin','branch_manager'], 'badge' => $_badgeCounts['unmatched'] ?? 0],
     ['icon' => 'clipboard-data',  'label' => 'Assessments',      'href' => SITE_URL . '/assessments/index.php',       'section' => 'assessments',  'roles' => ['admin','branch_manager','teacher','staff']],
     ['icon' => 'question-circle', 'label' => 'Quizzes',          'href' => SITE_URL . '/quizzes/index.php',            'section' => 'quizzes',      'roles' => ['admin','branch_manager','teacher','staff']],
     ['icon' => 'pencil-square',   'label' => 'Homework',         'href' => SITE_URL . '/homework/index.php',           'section' => 'homework',     'roles' => ['admin','branch_manager','teacher','staff']],
@@ -265,7 +263,6 @@ $page_section = $page_section ?? '';
       if (!empty($_badgeCounts['leads']))     $_notifItems[] = ['count' => $_badgeCounts['leads'],     'label' => 'leads awaiting follow-up',  'href' => SITE_URL . '/leads/index.php'];
       if (!empty($_badgeCounts['fees']))      $_notifItems[] = ['count' => $_badgeCounts['fees'],      'label' => 'overdue invoices',           'href' => SITE_URL . '/fees/index.php'];
       if (!empty($_badgeCounts['reminders'])) $_notifItems[] = ['count' => $_badgeCounts['reminders'], 'label' => 'fee reminders due',          'href' => SITE_URL . '/reminders/index.php'];
-      if (!empty($_badgeCounts['unmatched'])) $_notifItems[] = ['count' => $_badgeCounts['unmatched'], 'label' => 'bank transfers to verify',   'href' => SITE_URL . '/payments/reconcile.php'];
       $_notifTotal = array_sum(array_column($_notifItems, 'count'));
     ?>
     <div class="dropdown">

@@ -18,12 +18,9 @@ $inv = $db->prepare("SELECT i.*,
     s.first_name, s.last_name, s.student_ref, s.year_group,
     b.name as batch_name, b.day_of_week, b.start_time, b.end_time, b.centre,
     br.name as branch_name, br.address as branch_address,
-    p.parent_name, p.email as parent_email, p.phone as parent_phone,
-    f.name as fee_plan_name
+    p.parent_name, p.email as parent_email, p.phone as parent_phone
     FROM invoices i
     JOIN students s ON s.id = i.student_id
-    LEFT JOIN student_payment_schedules sps ON sps.id = i.schedule_id
-    LEFT JOIN fee_structures f ON f.id = sps.fee_structure_id
     LEFT JOIN batch_students bs ON bs.student_id = s.id AND bs.is_active = 1
     LEFT JOIN batches b ON b.id = bs.batch_id
     LEFT JOIN branches br ON br.id = s.branch_id
