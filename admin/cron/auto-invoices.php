@@ -75,7 +75,7 @@ foreach ($schedules as $sch) {
 
     // Create invoice
     $db->prepare("INSERT INTO invoices (invoice_number, student_id, schedule_id, amount, discount, amount_due, period_label, due_date, status, notes, created_by)
-                  VALUES (?,?,?,?,0,?,?,?,?,?,0)")
+                  VALUES (?,?,?,?,0,?,?,?,?,?,NULL)")
        ->execute([$invoiceNum, $sch['student_id'], $sch['id'], $amount, $amountDue, $periodLabel, $dueDate, $invStatus,
                   $creditApplied > 0 ? formatMoney($creditApplied) . ' advance credit applied automatically' : null]);
 
@@ -93,7 +93,7 @@ foreach ($schedules as $sch) {
                 $sch['parent_id']);
         }
         if ($sch['email']) {
-            EmailService::sendInvoiceCreated($sch['email'], $sch['parent_name'], $sch['student_name'], formatMoney($amountDue), $dueDate, $invoiceNum, $periodLabel, $sch['parent_id']);
+            EmailService::sendInvoiceCreated($sch['email'], $sch['parent_name'], $sch['student_name'], formatMoney($amountDue), $dueDate, $invoiceNum, $periodLabel, '', $sch['parent_id']);
         }
     }
 

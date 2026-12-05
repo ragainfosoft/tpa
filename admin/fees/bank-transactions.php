@@ -101,11 +101,17 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
 
             if ($filter === 'unmatched') {
                 static $allStudents = null;
+                static $studentsByRefNum = null;
                 if ($allStudents === null) {
                     $allStudents = $db->query("
                         SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name
-                        FROM students WHERE status = 'active' ORDER BY first_name, last_name
+                        FROM students WHERE status = 'active' ORDER BY student_ref ASC
                     ")->fetchAll();
+                    $studentsByRefNum = [];
+                    foreach ($allStudents as $s) {
+                        $refNum = (int) preg_replace('/\D/', '', $s['student_ref']);
+                        $studentsByRefNum[$refNum] = $s['id'];
+                    }
                 }
                 static $openInvoices = null;
                 if ($openInvoices === null) {
@@ -118,6 +124,16 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                 }
 
                 $guessedStudentId = $r['suggested_student_id'] ?: null;
+                if (!$guessedStudentId) {
+                    // The sync job only sets suggested_student_id when it found an open
+                    // invoice to attach to. Here we also need a guess when there's no
+                    // open invoice at all, so extract the TPA ref straight from the
+                    // description and look it up by student_ref number directly.
+                    if (preg_match('/(?:^|[^a-zA-Z0-9]|id)TPA[\s-]*(\d+)/i', (string) ($r['description'] ?? ''), $m)) {
+                        $refNum = (int) $m[1];
+                        if (isset($studentsByRefNum[$refNum])) $guessedStudentId = $studentsByRefNum[$refNum];
+                    }
+                }
 
                 $studentOptions = '<option value="">Select student…</option>';
                 foreach ($allStudents as $s) {
