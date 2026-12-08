@@ -71,3 +71,4 @@ foreach ($forms['data']['data'] ?? [] as $form) {
 }
 
 echo "Done — {$created} created, {$dupes} matched existing leads, {$errors} errors\n";
+cronHeartbeat('fb_lead_sync', "{$created} created, {$errors} errors");

@@ -305,6 +305,7 @@ require_once __DIR__ . '/../includes/header.php';
       <?php endif; ?>
     </span>
     <span class="d-flex gap-2 align-items-center">
+      <?= cronStatusBadge('freeagent_sync', 2) ?>
       <a href="../cron/sync-freeagent-transactions.php" target="_blank" class="btn btn-sm btn-outline-dark" data-confirm="Run a sync now? This fetches new transactions since the last run.">Sync Now</a>
       <a href="../cron/sync-freeagent-transactions.php?deep=1" target="_blank" class="btn btn-sm btn-outline-secondary" data-confirm="Run a deep 180-day consistency check? Slower — re-checks everything, not just new transactions.">Deep Check</a>
     </span>

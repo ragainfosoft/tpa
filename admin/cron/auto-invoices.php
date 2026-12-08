@@ -19,7 +19,7 @@ require_once dirname(__DIR__) . '/includes/WhatsAppService.php';
 require_once dirname(__DIR__) . '/includes/EmailService.php';
 
 // If run from web, require an admin session. Real cron (CLI) skips auth.
-$isCli = php_sapi_name() === 'cli';
+$isCli = isCronRun();
 if (!$isCli) {
     startSecureSession();
     requireRole(['admin']);
@@ -30,6 +30,7 @@ if (!$isCli) {
 $db      = getDB();
 $today   = date('Y-m-d');
 $created = 0;
+$failed  = 0;
 
 if (!$isCli) ob_start();
 
@@ -86,16 +87,27 @@ foreach ($schedules as $sch) {
     $amountDue        = round($amount - $creditApplied, 2);
     $invStatus        = $amountDue <= 0 ? 'paid' : 'unpaid';
 
-    if ($creditApplied > 0) {
-        $db->prepare('UPDATE students SET credit_balance = credit_balance - ? WHERE id = ?')
-           ->execute([$creditApplied, $sch['student_id']]);
+    // Create invoice (+ credit draw-down) together; on any failure undo the claim
+    // so the period is retried next run instead of being silently skipped forever.
+    try {
+        $db->beginTransaction();
+        if ($creditApplied > 0) {
+            $db->prepare('UPDATE students SET credit_balance = credit_balance - ? WHERE id = ?')
+               ->execute([$creditApplied, $sch['student_id']]);
+        }
+        $db->prepare("INSERT INTO invoices (invoice_number, student_id, schedule_id, amount, discount, amount_due, period_label, due_date, status, notes, created_by)
+                      VALUES (?,?,?,?,0,?,?,?,?,?,NULL)")
+           ->execute([$invoiceNum, $sch['student_id'], $sch['id'], $amount, $amountDue, $periodLabel, $dueDate, $invStatus,
+                      $creditApplied > 0 ? formatMoney($creditApplied) . ' advance credit applied automatically' : null]);
+        $db->commit();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        $db->prepare('UPDATE student_payment_schedules SET next_invoice_date = ? WHERE id = ? AND next_invoice_date = ?')
+           ->execute([$sch['next_invoice_date'], $sch['id'], $nextDate]);
+        echo "  ERROR for {$sch['student_name']}: " . $e->getMessage() . " — will retry next run\n";
+        $failed++;
+        continue;
     }
-
-    // Create invoice
-    $db->prepare("INSERT INTO invoices (invoice_number, student_id, schedule_id, amount, discount, amount_due, period_label, due_date, status, notes, created_by)
-                  VALUES (?,?,?,?,0,?,?,?,?,?,NULL)")
-       ->execute([$invoiceNum, $sch['student_id'], $sch['id'], $amount, $amountDue, $periodLabel, $dueDate, $invStatus,
-                  $creditApplied > 0 ? formatMoney($creditApplied) . ' advance credit applied automatically' : null]);
 
     echo "  Created invoice $invoiceNum for {$sch['student_name']} (£$amount"
        . ($creditApplied > 0 ? ", £{$creditApplied} credit applied, £{$amountDue} due" : " due")
@@ -121,6 +133,7 @@ $marked = $db->prepare("UPDATE invoices SET status = 'overdue' WHERE status = 'u
 echo "  Marked " . $db->query('SELECT ROW_COUNT()')->fetchColumn() . " invoices as overdue\n";
 
 echo "[" . date('Y-m-d H:i:s') . "] Done. Created $created invoices.\n";
+cronHeartbeat('auto_invoices', "Created $created" . ($failed ? ", $failed failed" : ''));
 
 if (!$isCli) {
     $log = ob_get_clean();

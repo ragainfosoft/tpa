@@ -147,3 +147,4 @@ if ($markedOverdue > 0) $log[] = "» Marked {$markedOverdue} invoice(s) as overd
 // ──────────────────────────────────────────────────────────────────────────
 foreach ($log as $line) echo "  $line\n";
 echo "\n[" . date('Y-m-d H:i:s') . "] Done. Sent: $sent | Errors: $errors\n";
+cronHeartbeat('send_reminders', "Sent $sent, errors $errors");

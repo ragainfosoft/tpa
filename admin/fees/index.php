@@ -251,7 +251,8 @@ $centreStats = $centreStmt->fetchAll();
 
 <div class="page-header">
   <h1><i class="bi bi-receipt me-2" style="color:var(--gold);"></i>Fees &amp; Invoices</h1>
-  <div class="d-flex gap-2 flex-wrap">
+  <div class="d-flex gap-2 flex-wrap align-items-center">
+    <?= cronStatusBadge('auto_invoices') ?>
     <a href="create-invoice.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
     <a href="record-payment.php" class="btn btn-sm btn-success"><i class="bi bi-cash-stack me-1"></i>Record Payment</a>
     <a href="bank-transactions.php" class="btn btn-sm btn-outline-success position-relative">

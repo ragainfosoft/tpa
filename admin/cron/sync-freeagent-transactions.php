@@ -59,13 +59,13 @@ require_once dirname(__DIR__) . '/includes/auth.php';
 require_once dirname(__DIR__) . '/includes/FreeAgentService.php';
 
 // If run from web, require an admin session. Real cron (CLI) skips auth.
-$isCli = php_sapi_name() === 'cli';
+$isCli = isCronRun();
 if (!$isCli) {
     startSecureSession();
     requireRole(['admin']);
     header('Content-Type: text/plain');
 }
-$deep = $isCli ? in_array('--deep', $argv ?? [], true) : isset($_GET['deep']);
+$deep = $isCli ? cronHasArg('--deep') : isset($_GET['deep']);
 
 $db = getDB();
 echo "[" . date('Y-m-d H:i:s') . "] FreeAgent sync started" . ($deep ? ' (deep check)' : '') . "\n";
@@ -259,6 +259,7 @@ $db->prepare('INSERT INTO settings (`key`, value) VALUES (?, ?) ON DUPLICATE KEY
    ->execute(['freeagent_last_synced_at', date('c')]);
 
 echo "[" . date('Y-m-d H:i:s') . "] Done. Staged $staged, auto-matched $autoMatched, suggested $suggested.\n";
+cronHeartbeat($deep ? 'freeagent_deep' : 'freeagent_sync', "Staged $staged, auto-matched $autoMatched, suggested $suggested");
 
 // ── Helpers ──────────────────────────────────────────
 

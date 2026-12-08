@@ -34,20 +34,83 @@ function timeAgo(string $datetime): string {
 
 // ── Student Ref Generator ───────────────────────────
 
-function generateStudentRef(): string {
+// Atomically take the next value of a counter setting. Reads straight from the
+// DB (never getSetting()'s per-request cache), so calling it several times in
+// one request — e.g. the auto-invoice cron billing many plans — or from two
+// overlapping requests always yields distinct numbers.
+function nextSettingCounter(string $key): int {
     $db = getDB();
-    $val = (int) getSetting('student_ref_next');
-    $db->prepare('UPDATE settings SET value = ? WHERE `key` = ?')
-       ->execute([$val + 1, 'student_ref_next']);
+    $db->prepare('UPDATE settings SET value = LAST_INSERT_ID(CAST(value AS UNSIGNED) + 1) WHERE `key` = ?')
+       ->execute([$key]);
+    return (int) $db->query('SELECT LAST_INSERT_ID()')->fetchColumn() - 1;
+}
+
+function generateStudentRef(): string {
+    $val = nextSettingCounter('student_ref_next');
     return getSetting('student_ref_prefix') . '-'. str_pad($val, 4, '0', STR_PAD_LEFT);
 }
 
 function generateInvoiceNumber(): string {
-    $db = getDB();
-    $val = (int) getSetting('invoice_next_number');
-    $db->prepare('UPDATE settings SET value = ? WHERE `key` = ?')
-       ->execute([$val + 1, 'invoice_next_number']);
+    $val = nextSettingCounter('invoice_next_number');
     return getSetting('invoice_prefix') . '-' . date('Y') . '-' . str_pad($val, 4, '0', STR_PAD_LEFT);
+}
+
+// ── Cron helpers ────────────────────────────────────
+
+// True when the script was started by a scheduler rather than a browser.
+// php_sapi_name() alone isn't enough: on cPanel hosting /usr/bin/php is often
+// the CGI binary (SAPI "cgi-fcgi"), which would otherwise be treated as a web
+// request, bounced to the login page, and silently do nothing.
+function isCronRun(): bool {
+    return PHP_SAPI === 'cli' || (empty($_SERVER['REQUEST_METHOD']) && empty($_SERVER['HTTP_HOST']));
+}
+
+// CLI argument check that also works under CGI binaries (php-cgi exposes
+// command-line arguments as $_GET keys instead of $argv).
+function cronHasArg(string $arg): bool {
+    global $argv;
+    $args = $argv ?? ($_SERVER['argv'] ?? []);
+    if (in_array($arg, (array) $args, true)) return true;
+    return PHP_SAPI !== 'cli' && isCronRun() && array_key_exists($arg, $_GET);
+}
+
+// Record when a cron job last ran (and how), so the admin UI can show whether
+// the scheduled jobs are actually firing.
+function cronHeartbeat(string $job, string $summary = ''): void {
+    try {
+        $via = isCronRun() ? 'cron' : 'manual';
+        $up  = getDB()->prepare('INSERT INTO settings (`key`, value, description) VALUES (?, ?, ?)
+                                 ON DUPLICATE KEY UPDATE value = VALUES(value)');
+        $up->execute(["cron_last_{$job}", json_encode(['at' => date('Y-m-d H:i:s'), 'via' => $via, 'summary' => $summary]),
+                      "Last run of cron job {$job}"]);
+        if ($via === 'cron') {
+            $up->execute(["cron_lastauto_{$job}", date('Y-m-d H:i:s'), "Last scheduled (automatic) run of {$job}"]);
+        }
+    } catch (Throwable $e) { /* never let bookkeeping break the job */ }
+}
+
+// Last-run info for display: ['at','via','summary'] or null.
+function cronLastRun(string $job): ?array {
+    $row = getDB()->prepare('SELECT value FROM settings WHERE `key` = ?');
+    $row->execute(["cron_last_{$job}"]);
+    $v = $row->fetchColumn();
+    $d = $v ? json_decode($v, true) : null;
+    return is_array($d) ? $d : null;
+}
+
+// Small badge HTML: "Last cron run: 3h ago" (red if older than $staleHours).
+function cronStatusBadge(string $job, int $staleHours = 26): string {
+    $last = cronLastRun($job);
+    $q = getDB()->prepare('SELECT value FROM settings WHERE `key` = ?');
+    $q->execute(["cron_lastauto_{$job}"]);
+    $autoAt = $q->fetchColumn() ?: null;
+    if (!$autoAt) {
+        $msg = 'Scheduled job has never run automatically';
+        return '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="' . h($msg . ($last ? ' — last manual run ' . $last['at'] : '')) . '"><i class="bi bi-exclamation-triangle me-1"></i>Cron not running</span>';
+    }
+    $stale = (time() - strtotime($autoAt)) > $staleHours * 3600;
+    return '<span class="badge ' . ($stale ? 'bg-danger-subtle text-danger-emphasis border border-danger-subtle' : 'bg-success-subtle text-success-emphasis border border-success-subtle')
+         . '" title="Last automatic run ' . h($autoAt) . '"><i class="bi ' . ($stale ? 'bi-exclamation-triangle' : 'bi-check-circle') . ' me-1"></i>Auto-run ' . h(timeAgo($autoAt)) . '</span>';
 }
 
 // ── Settings ────────────────────────────────────────
