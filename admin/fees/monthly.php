@@ -233,12 +233,51 @@ function monthlySummary(PDO $db, string $monthStart, string $prevMonth): array {
         $sum['written_off'] += (float) $r['written_off'];
     }
     $sum['rate'] = $sum['expected'] > 0 ? min(100, round(($sum['received'] + $sum['written_off']) / $sum['expected'] * 100)) : 0;
+
+    // Per centre: active students and this month's money
+    $cs = $db->prepare("SELECT COALESCE(NULLIF(centre,''), 'No centre') AS centre,
+                               SUM(student_status = 'active') AS active,
+                               COUNT(invoice_id) AS with_fee,
+                               COALESCE(SUM(amount_due),0) AS expected, COALESCE(SUM(paid),0) AS received,
+                               COALESCE(SUM(GREATEST(balance,0)),0) AS owed,
+                               SUM(fee_status IN ('part_paid','owed','overdue')) AS owing_n
+                        FROM (" . monthlyBaseSql() . ") y GROUP BY COALESCE(NULLIF(centre,''), 'No centre') ORDER BY active DESC");
+    $cs->execute([$prevMonth, $monthStart]);
+    $sum['centres'] = $cs->fetchAll();
+    $sum['active'] = (int) $db->query("SELECT COUNT(*) FROM students WHERE status = 'active'")->fetchColumn();
     return $sum;
 }
 
 function renderMonthlySummary(array $sum, string $monthLabel, string $dueDate, string $fStatus): string {
     $c = $sum['counts'];
+    $centreIcons = ['Chelmsford' => 'bi-geo-alt-fill', 'Chadwell Heath' => 'bi-geo-alt-fill', 'Romford' => 'bi-geo-alt-fill', 'Online' => 'bi-laptop'];
     ob_start(); ?>
+    <div class="row g-3 mb-3">
+      <div class="col-6 col-lg">
+        <a href="#" class="text-decoration-none js-centre-card" data-centre="">
+        <div class="stat-card h-100" style="border-left:4px solid var(--navy);">
+          <div class="stat-label"><i class="bi bi-people-fill me-1"></i>Active students</div>
+          <div class="stat-value" style="font-size:1.7rem;"><?= (int) $sum['active'] ?></div>
+          <div class="small text-muted"><?= $sum['students'] - $c['not_set'] ?> with a <?= h(date('M', strtotime(feeMonthStart($monthLabel)))) ?> fee entered</div>
+        </div></a>
+      </div>
+      <?php foreach ($sum['centres'] as $ce):
+          $pct = (float) $ce['expected'] > 0 ? min(100, round($ce['received'] / $ce['expected'] * 100)) : 0; ?>
+      <div class="col-6 col-lg">
+        <a href="#" class="text-decoration-none js-centre-card" data-centre="<?= h($ce['centre'] === 'No centre' ? '' : $ce['centre']) ?>">
+        <div class="stat-card h-100">
+          <div class="d-flex justify-content-between align-items-start">
+            <div class="stat-label"><i class="bi <?= $centreIcons[$ce['centre']] ?? 'bi-geo-alt' ?> me-1"></i><?= h($ce['centre']) ?></div>
+            <span class="fw-800" style="font-size:1.35rem;color:var(--navy);"><?= (int) $ce['active'] ?></span>
+          </div>
+          <div class="small text-muted mb-1">active student<?= (int) $ce['active'] === 1 ? '' : 's' ?></div>
+          <div class="small"><span class="text-success fw-600"><?= formatMoney($ce['received']) ?></span> <span class="text-muted">of <?= formatMoney($ce['expected']) ?></span></div>
+          <div class="progress my-1" style="height:5px;"><div class="progress-bar bg-success" style="width:<?= $pct ?>%;"></div></div>
+          <div class="small <?= (float) $ce['owed'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= (float) $ce['owed'] > 0 ? formatMoney($ce['owed']) . ' owed · ' . (int) $ce['owing_n'] . ' student' . ((int) $ce['owing_n'] === 1 ? '' : 's') : 'Nothing owed' ?></div>
+        </div></a>
+      </div>
+      <?php endforeach; ?>
+    </div>
     <div class="row g-3 mb-3">
       <div class="col-6 col-xl-3"><div class="stat-card h-100">
         <div class="stat-label">Expected · <?= h($monthLabel) ?></div>
@@ -472,9 +511,9 @@ $ym = fn($d) => substr($d, 0, 7);
         <input type="search" data-dt-filter="q" class="form-control" placeholder="Search student name or TPA ID…">
       </div>
     </div>
-    <?php if (count($centres) > 1): ?>
-    <div class="col-sm-3 col-lg-2">
-      <select data-dt-filter="centre" class="form-select form-select-sm">
+    <?php if (true): ?>
+    <div class="col-sm-3 col-lg-2 <?= count($centres) > 1 ? '' : 'd-none' ?>">
+      <select data-dt-filter="centre" id="centreFilter" class="form-select form-select-sm">
         <option value="">All centres</option>
         <?php foreach ($centres as $c): ?><option value="<?= h($c) ?>"><?= h($c) ?></option><?php endforeach; ?>
       </select>
@@ -667,6 +706,19 @@ $extra_js = <<<JS
       b.classList.toggle('btn-outline-' + c, b.dataset.status !== st);
     });
     input.dispatchEvent(new Event('change'));
+  });
+
+  // Centre cards filter the list
+  document.addEventListener('click', e => {
+    const card = e.target.closest('.js-centre-card');
+    if (!card) return;
+    e.preventDefault();
+    const sel = document.getElementById('centreFilter');
+    sel.value = card.dataset.centre;
+    sel.dispatchEvent(new Event('change'));
+    document.querySelectorAll('.js-centre-card .stat-card').forEach(c => c.style.outline = '');
+    if (card.dataset.centre) card.querySelector('.stat-card').style.outline = '2px solid var(--gold)';
+    document.getElementById('monthlyTable').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
   // Month picker

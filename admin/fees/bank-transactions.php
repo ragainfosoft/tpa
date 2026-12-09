@@ -99,13 +99,30 @@ if (isset($_GET['alloc'])) {
     $ids = $guess['all'];
     foreach (explode(',', (string) ($_GET['students'] ?? '')) as $extra) if ((int) $extra) $ids[] = (int) $extra;
     $ids = array_values(array_unique($ids));
+
+    // Fee period this payment is for — default: the month before the transfer
+    // (fees are worked out at month end, so a December transfer pays November).
+    $period = preg_match('/^\d{4}-\d{2}$/', $_GET['period'] ?? '') ? feeMonthStart($_GET['period'])
+            : date('Y-m-01', strtotime(date('Y-m-01', strtotime($tx['dated_on'])) . ' -1 month'));
+    $periodOpts = [];
+    for ($k = -12; $k <= 2; $k++) $periodOpts[] = date('Y-m-01', strtotime(date('Y-m-01', strtotime($tx['dated_on'])) . " $k month"));
+    if (!in_array($period, $periodOpts, true)) $periodOpts[] = $period;
+    rsort($periodOpts);
+
     $months = openFeeMonths($db, $ids);
+    // Selected period first, then the rest oldest first
+    usort($months, fn($a, $b) => [($a['billing_month'] === $period) ? 0 : 1, $a['billing_month'], $a['student_ref']]
+                              <=> [($b['billing_month'] === $period) ? 0 : 1, $b['billing_month'], $b['student_ref']]);
 
     $stu = [];
     if ($ids) {
         $in = implode(',', array_fill(0, count($ids), '?'));
-        $sq = $db->prepare("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name FROM students WHERE id IN ($in) ORDER BY student_ref");
-        $sq->execute($ids);
+        $sq = $db->prepare("SELECT s.id, s.student_ref, CONCAT(s.first_name,' ',s.last_name) AS name,
+                                   (SELECT COUNT(*) FROM invoices i WHERE i.student_id = s.id AND i.billing_month = ? AND i.status NOT IN ('cancelled','refunded')) AS has_period,
+                                   (SELECT pi.amount_due FROM invoices pi WHERE pi.student_id = s.id AND pi.billing_month < ? AND pi.status NOT IN ('cancelled','refunded')
+                                      ORDER BY pi.billing_month DESC, pi.id DESC LIMIT 1) AS last_fee
+                            FROM students s WHERE s.id IN ($in) ORDER BY s.student_ref");
+        $sq->execute(array_merge([$period, $period], $ids));
         foreach ($sq->fetchAll() as $s) $stu[(int) $s['id']] = $s;
     }
     $withOpen = array_unique(array_map(fn($m) => (int) $m['student_id'], $months));
@@ -114,6 +131,9 @@ if (isset($_GET['alloc'])) {
     $remaining = round((float) $tx['amount'], 2);
     $payerName = trim(explode('//', (string) ($tx['description'] ?? ''))[0]);
     $directIds = array_map(fn($s) => (int) $s['id'], $guess['direct']);
+    // Students with no fee entered for the chosen period — can be created right here
+    $newRows = array_filter($stu, fn($s) => (int) $s['has_period'] === 0);
+    $periodLabel = date('M Y', strtotime($period));
     ?>
     <form id="allocForm" data-no-ajax="1" data-amount="<?= h($tx['amount']) ?>" data-students="<?= h(implode(',', $ids)) ?>">
       <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
@@ -126,28 +146,73 @@ if (isset($_GET['alloc'])) {
         </div>
       </div>
 
-      <?php if (!$months): ?>
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        <label class="fw-600 small mb-0" for="allocPeriod"><i class="bi bi-calendar2-check me-1"></i>Count this payment for:</label>
+        <select id="allocPeriod" name="period" class="form-select form-select-sm js-alloc-period fw-700" style="width:auto;">
+          <?php foreach ($periodOpts as $po): ?><option value="<?= substr($po, 0, 7) ?>" <?= $po === $period ? 'selected' : '' ?>><?= date('M Y', strtotime($po)) ?></option><?php endforeach; ?>
+        </select>
+        <span class="small text-muted">Filled first; tick other months below if it also covers them.</span>
+      </div>
+
+      <?php if (!$months && !$newRows): ?>
         <div class="alert alert-light border small">No unpaid months found<?= $stu ? ' for ' . h(implode(', ', array_map(fn($s) => $s['student_ref'], $stu))) : '' ?>.
-          Add a student below, enter their expected fee on <a href="monthly.php" target="_blank">Monthly Fees</a> first, or keep the money as credit.</div>
+          Add a student below, or keep the money as credit.</div>
       <?php else: ?>
-      <div class="small text-muted mb-1">Tick the months this transfer pays for and adjust amounts. Oldest months are filled first.</div>
       <table class="table table-sm align-middle mb-2" style="font-size:.86rem;">
         <thead class="table-light"><tr><th style="width:30px;"></th><th>Student</th><th>Month</th><th class="text-end">Expected</th><th class="text-end">Still owed</th><th style="width:130px;">Pay now</th></tr></thead>
         <tbody>
-        <?php foreach ($months as $m):
-            $bal = round((float) $m['balance'], 2);
-            $pre = min($bal, max(0, $remaining)); $remaining = round($remaining - $pre, 2); ?>
-          <tr>
+        <?php
+          // Rows for the chosen period (existing fees + not-yet-entered ones), the
+          // student named in the reference first, then siblings. Pre-filled in that
+          // order; other months start unticked.
+          $periodRows = [];
+          foreach ($months as $m) if ($m['billing_month'] === $period) {
+              $periodRows[] = ['sid' => (int) $m['student_id'], 'ref' => $m['student_ref'], 'name' => $m['student_name'], 'inv' => (int) $m['id'],
+                               'fee' => (float) $m['amount_due'], 'paid' => (float) $m['paid'], 'bal' => round((float) $m['balance'], 2)];
+          }
+          foreach ($newRows as $sid => $sr) {
+              $periodRows[] = ['sid' => $sid, 'ref' => $sr['student_ref'], 'name' => $sr['name'], 'inv' => 0,
+                               'fee' => (float) $sr['last_fee'], 'paid' => 0.0, 'bal' => null];
+          }
+          usort($periodRows, fn($a, $b) => [in_array($a['sid'], $directIds, true) ? 0 : 1, $a['ref']] <=> [in_array($b['sid'], $directIds, true) ? 0 : 1, $b['ref']]);
+          foreach ($periodRows as $pr):
+            $isNew = $pr['inv'] === 0;
+            $cap = $isNew ? ($pr['fee'] > 0 ? $pr['fee'] : (float) $tx['amount']) : $pr['bal'];
+            $pre = min($cap, max(0, $remaining)); $remaining = round($remaining - $pre, 2);
+            $feeName = $isNew ? "newfee[{$pr['sid']}]" : "setfee[{$pr['inv']}]";
+            $amtName = $isNew ? "newalloc[{$pr['sid']}]" : "alloc[{$pr['inv']}]"; ?>
+          <tr class="table-warning-subtle">
             <td><input type="checkbox" class="form-check-input js-alloc-check" <?= $pre > 0 ? 'checked' : '' ?>></td>
+            <td class="text-nowrap"><span class="badge bg-light text-dark border"><?= h($pr['ref']) ?></span> <?= h($pr['name']) ?>
+              <?php if ($directIds && !in_array($pr['sid'], $directIds, true)): ?><span class="badge bg-info-subtle text-info-emphasis">sibling</span><?php endif; ?></td>
+            <td class="text-nowrap fw-700"><?= h($periodLabel) ?><?php if ($isNew): ?> <span class="badge bg-warning-subtle text-warning-emphasis" title="No fee entered for this month yet">new</span><?php endif; ?></td>
+            <td class="text-end"><div class="input-group input-group-sm ms-auto" style="width:115px;"><span class="input-group-text px-2">£</span>
+              <input type="number" step="0.01" min="0" class="form-control js-fee-input" name="<?= $feeName ?>" data-paid="<?= $pr['paid'] ?>"
+                     value="<?= $pr['fee'] > 0 ? number_format($pr['fee'], 2, '.', '') : '' ?>"
+                     placeholder="<?= $isNew ? 'optional' : '' ?>"
+                     title="<?= $isNew ? 'Expected fee for ' . h($periodLabel) . ' (optional — if blank, the amount paid is used)' : 'Expected fee — change it here if this month\'s fee is different' ?>"></div></td>
+            <td class="text-end fw-600 text-danger js-owed-cell"><?= $isNew ? '<span class="text-muted small fw-400">not entered</span>' : formatMoney($pr['bal']) ?></td>
+            <td><div class="input-group input-group-sm"><span class="input-group-text px-2">£</span>
+              <input type="number" step="0.01" min="0" class="form-control js-alloc-amt" name="<?= $amtName ?>" data-balance="<?= $isNew ? ($pr['fee'] > 0 ? $pr['fee'] : 999999) : $pr['bal'] ?>" <?= $isNew ? 'data-new="1"' : '' ?> value="<?= $pre > 0 ? number_format($pre, 2, '.', '') : '' ?>"></div></td>
+          </tr>
+        <?php endforeach; ?>
+        <?php
+          $others = array_filter($months, fn($m) => $m['billing_month'] !== $period);
+          if ($others): ?>
+          <tr><td colspan="6" class="small text-muted pt-3">Other unpaid months</td></tr>
+          <?php foreach ($others as $m): $bal = round((float) $m['balance'], 2); ?>
+          <tr>
+            <td><input type="checkbox" class="form-check-input js-alloc-check"></td>
             <td class="text-nowrap"><span class="badge bg-light text-dark border"><?= h($m['student_ref']) ?></span> <?= h($m['student_name']) ?>
-              <?php if (!in_array((int) $m['student_id'], $directIds, true) && $directIds): ?><span class="badge bg-info-subtle text-info-emphasis">sibling</span><?php endif; ?></td>
+              <?php if ($directIds && !in_array((int) $m['student_id'], $directIds, true)): ?><span class="badge bg-info-subtle text-info-emphasis">sibling</span><?php endif; ?></td>
             <td class="text-nowrap"><?= h($m['billing_month'] ? date('M Y', strtotime($m['billing_month'])) : ($m['period_label'] ?: $m['invoice_number'])) ?></td>
             <td class="text-end"><?= formatMoney($m['amount_due']) ?></td>
             <td class="text-end fw-600 text-danger"><?= formatMoney($bal) ?></td>
             <td><div class="input-group input-group-sm"><span class="input-group-text px-2">£</span>
-              <input type="number" step="0.01" min="0" max="<?= $bal ?>" class="form-control js-alloc-amt" name="alloc[<?= (int) $m['id'] ?>]" data-balance="<?= $bal ?>" value="<?= $pre > 0 ? number_format($pre, 2, '.', '') : '' ?>"></div></td>
+              <input type="number" step="0.01" min="0" class="form-control js-alloc-amt" name="alloc[<?= (int) $m['id'] ?>]" data-balance="<?= $bal ?>" value=""></div></td>
           </tr>
-        <?php endforeach; ?>
+          <?php endforeach; ?>
+        <?php endif; ?>
         </tbody>
       </table>
       <?php endif; ?>
@@ -181,7 +246,7 @@ if (isset($_GET['alloc'])) {
       </div>
 
       <div class="small d-flex align-items-center gap-2 flex-wrap">
-        <input type="checkbox" name="remember_payer" value="1" id="allocRemember" class="form-check-input mt-0" <?= !$directIds ? 'checked' : '' ?>>
+        <input type="checkbox" name="remember_payer" value="1" id="allocRemember" class="form-check-input mt-0" checked>
         <label for="allocRemember" class="form-check-label">Remember payer so future transfers are suggested automatically:</label>
         <input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:200px;" value="<?= h($payerName) ?>">
       </div>
@@ -302,24 +367,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $allocs = [];
             $total = 0.0;
             $balStmt = $db->prepare('SELECT i.id, i.student_id, ' . FEE_BALANCE_SQL . ' AS balance FROM invoices i ' . FEE_PAID_JOIN . ' WHERE i.id = ?');
+            // Expected fees changed in the popup: apply first so balances reflect them
+            $feeChanges = [];
+            foreach ((array) ($_POST['setfee'] ?? []) as $invId => $fee) {
+                if (trim((string) $fee) === '') continue;
+                $fee = round((float) $fee, 2);
+                $cur = $db->prepare('SELECT i.amount_due, COALESCE(pp.paid,0) AS paid FROM invoices i ' . FEE_PAID_JOIN . ' WHERE i.id = ?');
+                $cur->execute([(int) $invId]);
+                $c = $cur->fetch();
+                if (!$c || abs((float) $c['amount_due'] - $fee) < 0.005) continue;
+                if ($fee < (float) $c['paid'] - 0.005) $fail('An expected fee can\'t be less than what has already been paid for that month.');
+                $feeChanges[(int) $invId] = [$fee, round($fee - (float) $c['amount_due'], 2)];
+            }
             foreach ((array) ($_POST['alloc'] ?? []) as $invId => $amt) {
                 $amt = round((float) $amt, 2);
                 if ($amt <= 0) continue;
                 $balStmt->execute([(int) $invId]);
                 $b = $balStmt->fetch();
                 if (!$b) $fail('One of the selected months no longer exists — reload and try again.');
+                if (isset($feeChanges[(int) $invId])) $b['balance'] = (float) $b['balance'] + $feeChanges[(int) $invId][1];
                 if ($amt > (float) $b['balance'] + 0.005) $fail('An amount is more than that month\'s balance — put the extra into credit instead.');
                 $allocs[] = [(int) $invId, $amt, (int) $b['student_id']];
+                $total += $amt;
+            }
+            // Months with no fee entered yet for the chosen period: create them now
+            $period = feeMonthStart(preg_match('/^\d{4}-\d{2}$/', $_POST['period'] ?? '') ? $_POST['period'] : date('Y-m', strtotime('first day of last month')));
+            $newFees = [];
+            foreach ((array) ($_POST['newalloc'] ?? []) as $sid => $amt) {
+                $amt = round((float) $amt, 2);
+                if ($amt <= 0) continue;
+                $fee = round((float) ($_POST['newfee'][$sid] ?? 0), 2);
+                if ($fee <= 0) $fee = $amt;   // optional: no expected fee given → the amount paid is the fee
+                if ($amt > $fee + 0.005) $fail('A payment is more than that month\'s fee — put the extra into credit instead.');
+                $newFees[] = [(int) $sid, $fee, $amt];
                 $total += $amt;
             }
             $credit = round($txAmount - $total, 2);
             if ($credit < -0.005) $fail('Allocated £' . number_format($total, 2) . ' is more than the transfer (£' . number_format($txAmount, 2) . ').');
             $creditStudent = (int) ($_POST['credit_student_id'] ?? 0);
             if ($credit > 0.005 && !$creditStudent) $fail('£' . number_format($credit, 2) . ' is unallocated — choose which student keeps it as credit, or allocate it to a month.');
-            if (!$allocs && $credit <= 0.005) $fail('Nothing allocated.');
+            if (!$allocs && !$newFees && $credit <= 0.005) $fail('Nothing allocated.');
 
             try {
                 $db->beginTransaction();
+                foreach ($feeChanges as $invId => [$fee, $delta]) {
+                    $db->prepare('UPDATE invoices SET amount = ?, discount = 0, amount_due = ?, updated_at = NOW() WHERE id = ?')->execute([$fee, $fee, $invId]);
+                    recalcInvoiceStatus($db, $invId);
+                }
+                foreach ($newFees as [$sid, $fee, $amt]) {
+                    $ex = $db->prepare("SELECT id FROM invoices WHERE student_id = ? AND billing_month = ? AND status NOT IN ('cancelled','refunded') ORDER BY id DESC LIMIT 1");
+                    $ex->execute([$sid, $period]);
+                    $invId = (int) $ex->fetchColumn();
+                    if (!$invId) {
+                        $db->prepare("INSERT INTO invoices (invoice_number, student_id, amount, discount, amount_due, period_label, billing_month, due_date, status, created_by)
+                                      VALUES (?,?,?,0,?,?,?,?,'unpaid',?)")
+                           ->execute([generateInvoiceNumber(), $sid, $fee, $fee, feeMonthLabel($period), $period, feeMonthDueDate($period), currentUserId() ?: null]);
+                        $invId = (int) $db->lastInsertId();
+                    }
+                    $allocs[] = [$invId, $amt, $sid];
+                }
                 $paymentIds = applyFeeAllocations($db, array_map(fn($a) => [$a[0], $a[1]], $allocs), $tx['dated_on'], 'bacs', $txId,
                     'Bank transfer: ' . ($tx['description'] ?? ''), currentUserId() ?: null, max(0, $credit), $creditStudent ?: null);
                 $db->prepare('UPDATE bank_transactions SET status = "matched", matched_invoice_id = ?, matched_payment_id = ?, matched_by = ?, matched_at = NOW() WHERE id = ?')
@@ -562,11 +668,12 @@ function applyBankTxFilters() {
   let currentTx = null;
   const money = v => '£' + (Math.round(v * 100) / 100).toFixed(2);
 
-  const load = (txId, students) => {
+  const load = (txId, students, period) => {
     currentTx = txId;
     body.innerHTML = '<div class="text-center py-5"><div class="spinner-border" style="color:var(--navy);"></div></div>';
     const q = new URLSearchParams({ alloc: txId });
     if (students) q.set('students', students);
+    if (period) q.set('period', period);
     fetch('bank-transactions.php?' + q).then(r => r.text()).then(html => { body.innerHTML = html; recalc(); });
   };
 
@@ -574,7 +681,7 @@ function applyBankTxFilters() {
     const form = document.getElementById('allocForm');
     if (!form) { saveBtn.disabled = true; return; }
     const amount = parseFloat(form.dataset.amount);
-    let total = 0, over = false;
+    let total = 0, over = false, needFee = false;
     form.querySelectorAll('.js-alloc-amt').forEach(i => {
       const v = parseFloat(i.value) || 0;
       if (v > parseFloat(i.dataset.balance) + 0.005) over = true;
@@ -587,7 +694,8 @@ function applyBankTxFilters() {
     const creditSel = form.querySelector('.js-credit-student');
     creditSel.style.display = left > 0.005 ? '' : 'none';
     let err = '';
-    if (over) err = 'An amount is more than that month owes — reduce it; the extra goes to credit.';
+    if (needFee) err = 'Enter the expected fee for the new month.';
+    else if (over) err = 'An amount is more than that month owes — reduce it; the extra goes to credit.';
     else if (left < -0.005) err = 'Allocated more than the transfer amount.';
     else if (left > 0.005 && !creditSel.value) err = 'Choose who keeps the ' + money(left) + ' left over, or allocate it to a month.';
     else if (total <= 0 && left <= 0.005) err = 'Nothing allocated.';
@@ -603,7 +711,17 @@ function applyBankTxFilters() {
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
   });
 
-  body.addEventListener('input', e => { if (e.target.classList.contains('js-alloc-amt')) {
+  body.addEventListener('input', e => { if (e.target.classList.contains('js-fee-input')) {
+    const tr = e.target.closest('tr'), amt = tr.querySelector('.js-alloc-amt');
+    const fee = parseFloat(e.target.value) || 0, paid = parseFloat(e.target.dataset.paid) || 0;
+    if (amt.dataset.new) {
+      amt.dataset.balance = fee > 0 ? fee : 999999;   // blank fee = the amount paid becomes the fee
+    } else {
+      amt.dataset.balance = Math.max(0, fee - paid);
+      tr.querySelector('.js-owed-cell').textContent = money(Math.max(0, fee - paid));
+    }
+    recalc();
+  } else if (e.target.classList.contains('js-alloc-amt')) {
     e.target.closest('tr').querySelector('.js-alloc-check').checked = (parseFloat(e.target.value) || 0) > 0;
     recalc();
   }});
@@ -620,7 +738,9 @@ function applyBankTxFilters() {
       }
       recalc();
     } else if (e.target.classList.contains('js-alloc-add') && e.target.value) {
-      load(currentTx, [form.dataset.students, e.target.value].filter(Boolean).join(','));
+      load(currentTx, [form.dataset.students, e.target.value].filter(Boolean).join(','), form.querySelector('.js-alloc-period').value);
+    } else if (e.target.classList.contains('js-alloc-period')) {
+      load(currentTx, form.dataset.students, e.target.value);
     } else if (e.target.classList.contains('js-credit-student')) {
       recalc();
     }
