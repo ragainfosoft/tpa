@@ -109,14 +109,22 @@ echo "  Fetched " . count($transactions) . " transaction(s) from FreeAgent\n";
 
 $openInvoiceRows = $db->query("
     SELECT i.id, i.invoice_number, i.due_date,
-           (i.amount_due - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id = i.id AND p.reconciled = 1), 0)) AS remaining,
+           (i.amount_due - i.written_off - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id = i.id AND p.reconciled = 1), 0)) AS remaining,
            s.id AS student_id, s.student_ref, s.first_name, s.last_name,
            CONCAT(s.first_name,' ',s.last_name) AS student_name
     FROM invoices i
     JOIN students s ON s.id = i.student_id
     WHERE i.status IN ('unpaid','overdue','partial')
-    ORDER BY i.due_date ASC
+    ORDER BY i.billing_month ASC, i.due_date ASC
 ")->fetchAll();
+
+// TPA ref number → student id, for transfers that name several children
+$refNumToStudent = [];
+foreach ($db->query("SELECT id, student_ref, status FROM students") as $srow) {
+    if (preg_match('/(\d+)$/', $srow['student_ref'], $mm) && ($srow['status'] === 'active' || !isset($refNumToStudent[(int) $mm[1]]))) {
+        $refNumToStudent[(int) $mm[1]] = (int) $srow['id'];
+    }
+}
 
 // Group into per-student records — "primary" is the oldest-due open invoice,
 // used whenever a match identifies the student but not a specific invoice.
@@ -188,6 +196,41 @@ foreach ($transactions as $tx) {
     // instead of only ever helping transactions imported after the fix.
     // Transactions staff have already matched/ignored are never re-touched.
     $needsMatch = !$alreadyKnown || $existingRow['status'] === 'unmatched';
+
+    // One transfer naming several children (e.g. "TPA2836 TPA2837"): split it
+    // across their open months automatically, but only when the amount is
+    // exactly what they owe in total — anything else is left for staff to
+    // split in the Bank Transactions "Match" editor.
+    $split = $needsMatch ? findSiblingSplit($db, $description, $amount, $refNumToStudent) : null;
+    if ($split) {
+        if (!$alreadyKnown) {
+            $insert->execute([
+                $tx['url'], $tx['bank_account'] ?? $bankAccountUrl, $tx['transaction_id'] ?? null,
+                $tx['dated_on'] ?? date('Y-m-d'), $amount, $description, (float) ($tx['unexplained_amount'] ?? 0),
+                'matched', $split[0][0], 'student_ref', $split[0][0], null, date('Y-m-d H:i:s'), json_encode($tx),
+            ]);
+            $staged++;
+        } else {
+            $db->prepare("UPDATE bank_transactions SET status = 'matched', suggested_invoice_id = ?, match_confidence = 'student_ref', matched_invoice_id = ?, matched_at = NOW() WHERE freeagent_url = ?")
+               ->execute([$split[0][0], $split[0][0], $tx['url']]);
+        }
+        $btIdQ = $db->prepare('SELECT id FROM bank_transactions WHERE freeagent_url = ?');
+        $btIdQ->execute([$tx['url']]);
+        $btId = (int) $btIdQ->fetchColumn();
+        $pids = applyFeeAllocations($db, $split, $tx['dated_on'] ?? date('Y-m-d'), 'bacs', $btId,
+                                    'Auto-matched sibling transfer via FreeAgent bank feed: ' . $description, null, 0, null, $tx['transaction_id'] ?? null);
+        $db->prepare('UPDATE bank_transactions SET matched_payment_id = ? WHERE id = ?')->execute([$pids[0] ?? null, $btId]);
+        // These months are now paid — drop them from this run's in-memory open list
+        $paidIds = array_map(fn($a) => (int) $a[0], $split);
+        foreach ($students as &$st) {
+            $st['open_invoices'] = array_values(array_filter($st['open_invoices'], fn($i) => !in_array((int) $i['id'], $paidIds, true)));
+        }
+        unset($st);
+        logActivity('freeagent_auto_matched', "FreeAgent bank feed split £" . number_format($amount, 2) . " across " . count($split) . " sibling months");
+        echo "  Auto-matched £" . number_format($amount, 2) . " split across " . count($split) . " sibling month(s)\n";
+        $autoMatched++;
+        continue;
+    }
     $match = $needsMatch ? findMatch($description, $amount, $students, $parentNameToStudents, $payerMappings) : null;
 
     if (!$alreadyKnown) {
@@ -383,6 +426,24 @@ function findMatch(string $description, float $amount, array $students, array $p
 }
 
 /**
+ * A transfer whose description names two or more students by TPA ref, and
+ * whose amount exactly equals everything those students currently owe, is
+ * split across their open months. Returns [[invoice_id, amount], ...] or null.
+ */
+function findSiblingSplit(PDO $db, string $description, float $amount, array $refNumToStudent): ?array {
+    if (!preg_match_all('/(?:^|[^a-zA-Z0-9]|id)TPA[\s-]*(\d+)/i', $description, $m)) return null;
+    $ids = [];
+    foreach ($m[1] as $num) if (isset($refNumToStudent[(int) $num])) $ids[] = $refNumToStudent[(int) $num];
+    $ids = array_values(array_unique($ids));
+    if (count($ids) < 2) return null;
+    $months = openFeeMonths($db, $ids);
+    if (!$months) return null;
+    $total = array_sum(array_map(fn($r) => (float) $r['balance'], $months));
+    if (abs($total - $amount) >= 0.005) return null;
+    return array_map(fn($r) => [(int) $r['id'], round((float) $r['balance'], 2)], $months);
+}
+
+/**
  * A student has been identified with confidence — apply the amount to their
  * oldest open invoice. Returns null (no usable match) if they have none,
  * rather than silently banking the whole amount as credit with nothing to
@@ -436,18 +497,18 @@ function applyMatchedPayment(PDO $db, array $match, float $amount, array $tx): ?
 
     $paymentId = null;
     if ($payAmount > 0.005) {
-        $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, reconciled)
-                      VALUES (?,?,?,?,"bacs",?,"succeeded",?,1)')
+        $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, reconciled, bank_transaction_id)
+                      VALUES (?,?,?,?,"bacs",?,"succeeded",?,1,(SELECT id FROM bank_transactions WHERE freeagent_url = ?))')
            ->execute([
                $invoice['id'], $invoice['student_id'], $payAmount,
                $tx['dated_on'] ?? date('Y-m-d'),
                $tx['transaction_id'] ?? null,
                'Auto-matched via FreeAgent bank feed (' . $match['confidence'] . '): ' . ($tx['description'] ?? ''),
+               $tx['url'] ?? '',
            ]);
         $paymentId = (int) $db->lastInsertId();
 
-        $newStatus = $payAmount >= $remaining - 0.005 ? 'paid' : 'partial';
-        $db->prepare('UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $invoice['id']]);
+        $newStatus = recalcInvoiceStatus($db, (int) $invoice['id']);
     }
 
     if ($credit > 0.005) {
@@ -479,19 +540,19 @@ function applyMatchedPaymentAcrossInvoices(PDO $db, array $match, float $amount,
         if ($due <= 0.005) continue;
         $payAmount = min($due, $remainingAmount);
 
-        $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, reconciled)
-                      VALUES (?,?,?,?,"bacs",?,"succeeded",?,1)')
+        $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, reconciled, bank_transaction_id)
+                      VALUES (?,?,?,?,"bacs",?,"succeeded",?,1,(SELECT id FROM bank_transactions WHERE freeagent_url = ?))')
            ->execute([
                $invoice['id'], $invoice['student_id'], $payAmount,
                $tx['dated_on'] ?? date('Y-m-d'),
                $tx['transaction_id'] ?? null,
                'Auto-matched via FreeAgent bank feed (' . $match['confidence'] . '): ' . ($tx['description'] ?? ''),
+               $tx['url'] ?? '',
            ]);
         $paymentId = (int) $db->lastInsertId();
         $firstPaymentId ??= $paymentId;
 
-        $newStatus = $payAmount >= $due - 0.005 ? 'paid' : 'partial';
-        $db->prepare('UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $invoice['id']]);
+        $newStatus = recalcInvoiceStatus($db, (int) $invoice['id']);
 
         logActivity('freeagent_auto_matched', "FreeAgent bank feed auto-matched £" . number_format($payAmount,2) . " ({$match['confidence']}) to invoice {$invoice['invoice_number']}" . ($newStatus === 'partial' ? ' (partial)' : ''));
         echo "    -> £" . number_format($payAmount,2) . " to invoice {$invoice['invoice_number']}" . ($newStatus === 'partial' ? ' (partially paid)' : '') . "\n";

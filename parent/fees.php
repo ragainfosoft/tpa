@@ -59,7 +59,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'claim
 }
 
 // ── Normal page load ─────────────────────────────────────────────────────────
-$page_title   = 'Fee Invoices';
+$page_title   = 'Fees';
 $page_section = 'fees';
 require_once __DIR__ . '/includes/header.php';
 
@@ -73,16 +73,17 @@ $childId = $activeChild['id'];
 $invoices = $db->prepare("
     SELECT i.*,
            (SELECT id FROM payments WHERE invoice_id=i.id AND method='bacs' AND reconciled=0 LIMIT 1) AS pending_bacs_id,
-           (SELECT reference FROM payments WHERE invoice_id=i.id AND method='bacs' AND reconciled=0 LIMIT 1) AS pending_bacs_ref
+           (SELECT reference FROM payments WHERE invoice_id=i.id AND method='bacs' AND reconciled=0 LIMIT 1) AS pending_bacs_ref,
+           GREATEST(i.amount_due - i.written_off - COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_id=i.id AND reconciled=1),0), 0) AS balance
     FROM invoices i
-    WHERE i.student_id=?
+    WHERE i.student_id=? AND i.status NOT IN ('draft','cancelled')
     ORDER BY
         FIELD(i.status,'overdue','unpaid','partial','paid','draft','cancelled','refunded'),
         i.due_date ASC
 ");
 $invoices->execute([$childId]); $invoices = $invoices->fetchAll();
 
-$totalDue     = array_sum(array_map(fn($i) => in_array($i['status'],['unpaid','overdue']) ? $i['amount_due'] : 0, $invoices));
+$totalDue     = array_sum(array_map(fn($i) => in_array($i['status'],['unpaid','overdue','partial']) ? (float) $i['balance'] : 0, $invoices));
 $overdueCount = count(array_filter($invoices, fn($i)=>$i['status']==='overdue'));
 $pendingCount = count(array_filter($invoices, fn($i)=>!empty($i['pending_bacs_id'])));
 
@@ -99,7 +100,7 @@ $payBase = rtrim(str_replace('/admin','',SITE_URL),'/');
 
 <div class="page-header">
   <div>
-    <h1><i class="bi bi-receipt me-2 text-primary"></i>Fee Invoices</h1>
+    <h1><i class="bi bi-receipt me-2 text-primary"></i>Fees</h1>
     <p class="text-muted mb-0">Billing history for <?= h($activeChild['name']) ?></p>
   </div>
   <?php if ($totalDue > 0): ?>
@@ -143,8 +144,8 @@ $payBase = rtrim(str_replace('/admin','',SITE_URL),'/');
     <?php if (empty($invoices)): ?>
       <div class="stat-card text-center py-5">
         <i class="bi bi-check-circle-fill" style="font-size:2.5rem;color:#22c55e;"></i>
-        <div class="fw-700 mt-3">No invoices yet.</div>
-        <div class="text-muted small mt-1">Invoices will appear here once they are raised by the academy.</div>
+        <div class="fw-700 mt-3">No fees yet.</div>
+        <div class="text-muted small mt-1">Monthly fees will appear here once they are added by the academy.</div>
       </div>
     <?php endif; ?>
 
@@ -166,8 +167,8 @@ $payBase = rtrim(str_replace('/admin','',SITE_URL),'/');
       <!-- Top row: Invoice # + Status badge -->
       <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
         <div>
-          <div class="fw-800" style="font-size:1rem;color:var(--navy);"><?= h($inv['invoice_number']) ?></div>
-          <div class="text-muted small mt-1"><?= h($inv['period_label'] ?? 'Invoice') ?></div>
+          <div class="fw-800" style="font-size:1rem;color:var(--navy);"><?= h($inv['period_label'] ?: $inv['invoice_number']) ?></div>
+          <div class="text-muted small mt-1">Ref <?= h($inv['invoice_number']) ?></div>
         </div>
         <div class="text-end flex-shrink-0">
           <?php if ($hasPending): ?>
@@ -185,10 +186,11 @@ $payBase = rtrim(str_replace('/admin','',SITE_URL),'/');
       <!-- Amount + Due Date row -->
       <div class="row g-3 mb-3">
         <div class="col-6">
-          <div class="inv-meta-label">Amount Due</div>
+          <div class="inv-meta-label"><?= $isPartial ? 'Balance Due' : 'Amount Due' ?></div>
           <div class="fw-900" style="font-size:1.35rem;color:<?= $isOverdue?'#dc2626':($isPaid?'#16a34a':'var(--navy)') ?>;">
-            £<?= number_format($inv['amount_due'],2) ?>
+            £<?= number_format($isPartial ? $inv['balance'] : $inv['amount_due'],2) ?>
           </div>
+          <?php if ($isPartial): ?><div class="small text-muted">of £<?= number_format($inv['amount_due'],2) ?></div><?php endif; ?>
         </div>
         <div class="col-6 text-end">
           <div class="inv-meta-label">Due Date</div>
@@ -225,7 +227,7 @@ $payBase = rtrim(str_replace('/admin','',SITE_URL),'/');
           <span class="badge bg-light text-dark ms-2" style="font-size:.65rem;">Card / Stripe</span>
         </a>
         <?php endif; ?>
-        <button type="button" class="btn-bank-transfer" onclick="openBacsModal(<?= $inv['id'] ?>, '<?= h($inv['invoice_number']) ?>', '<?= h(number_format($inv['amount_due'],2)) ?>')">
+        <button type="button" class="btn-bank-transfer" onclick="openBacsModal(<?= $inv['id'] ?>, '<?= h($inv['period_label'] ?: $inv['invoice_number']) ?>', '<?= h(number_format($isPartial ? $inv['balance'] : $inv['amount_due'],2)) ?>')">
           <i class="bi bi-bank me-2"></i>I've Paid by Bank Transfer
         </button>
       </div>
@@ -237,11 +239,13 @@ $payBase = rtrim(str_replace('/admin','',SITE_URL),'/');
 
       <!-- Download PDF link -->
       <div class="mt-3 pt-3" style="border-top:1px solid #f1f5f9;">
+        <?php if (autoInvoicingEnabled()): ?>
         <a href="<?= SITE_URL ?>/fees/download-invoice.php?id=<?= $inv['id'] ?>" target="_blank"
-           class="text-muted small text-decoration-none">
+           class="text-muted small text-decoration-none me-3">
           <i class="bi bi-file-earmark-pdf me-1"></i>Download Invoice PDF
         </a>
-        <span class="text-muted small ms-3">Issued <?= date('d M Y', strtotime($inv['created_at'])) ?></span>
+        <?php endif; ?>
+        <span class="text-muted small">Added <?= date('d M Y', strtotime($inv['created_at'])) ?></span>
       </div>
 
     </div>

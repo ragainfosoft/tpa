@@ -31,3 +31,4 @@ storage/
 # Environment files
 .env
 .env.local
+imports/

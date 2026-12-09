@@ -38,7 +38,7 @@ $menu = [
     ['icon' => 'collection',      'label' => 'Batches',          'href' => SITE_URL . '/batches/index.php',           'section' => 'batches',      'roles' => ['admin','staff']],
     ['icon' => 'camera-video',    'label' => 'Online Classes',   'href' => SITE_URL . '/classes/index.php',           'section' => 'classes',      'roles' => ['admin','branch_manager','teacher','staff']],
     ['icon' => 'calendar-check',  'label' => 'Attendance',       'href' => SITE_URL . '/attendance/index.php',        'section' => 'attendance',   'roles' => ['admin','staff']],
-    ['icon' => 'receipt',         'label' => 'Fees',             'href' => SITE_URL . '/fees/index.php',              'section' => 'fees',         'roles' => ['admin','staff'], 'badge' => $_badgeCounts['fees'] ?? 0],
+    ['icon' => 'receipt',         'label' => 'Fees',             'href' => SITE_URL . '/fees/monthly.php',            'section' => 'fees',         'roles' => ['admin','staff'], 'badge' => $_badgeCounts['fees'] ?? 0],
     ['icon' => 'bell',            'label' => 'Reminders',        'href' => SITE_URL . '/reminders/index.php',         'section' => 'reminders',    'roles' => ['admin','staff'], 'badge' => $_badgeCounts['reminders'] ?? 0],
     ['icon' => 'clipboard-data',  'label' => 'Assessments',      'href' => SITE_URL . '/assessments/index.php',       'section' => 'assessments',  'roles' => ['admin','branch_manager','teacher','staff']],
     ['icon' => 'question-circle', 'label' => 'Quizzes',          'href' => SITE_URL . '/quizzes/index.php',            'section' => 'quizzes',      'roles' => ['admin','branch_manager','teacher','staff']],
@@ -261,7 +261,7 @@ $page_section = $page_section ?? '';
     <?php
       $_notifItems = [];
       if (!empty($_badgeCounts['leads']))     $_notifItems[] = ['count' => $_badgeCounts['leads'],     'label' => 'leads awaiting follow-up',  'href' => SITE_URL . '/leads/index.php'];
-      if (!empty($_badgeCounts['fees']))      $_notifItems[] = ['count' => $_badgeCounts['fees'],      'label' => 'overdue invoices',           'href' => SITE_URL . '/fees/index.php'];
+      if (!empty($_badgeCounts['fees']))      $_notifItems[] = ['count' => $_badgeCounts['fees'],      'label' => 'overdue monthly fees',       'href' => SITE_URL . '/fees/monthly.php?status=overdue'];
       if (!empty($_badgeCounts['reminders'])) $_notifItems[] = ['count' => $_badgeCounts['reminders'], 'label' => 'fee reminders due',          'href' => SITE_URL . '/reminders/index.php'];
       $_notifTotal = array_sum(array_column($_notifItems, 'count'));
     ?>

@@ -1,0 +1,799 @@
+<?php
+// =====================================================
+// TPA IMS — Monthly Fees (expected vs received reconciliation)
+//
+// Staff enter what each student is expected to pay for a month, money
+// received (bank matches / cash) is recorded against it, and each
+// student/month is shown as Paid on time / Paid late / Part paid / Owed /
+// Overdue / Written off. Nothing here is ever sent to parents.
+// =====================================================
+
+require_once __DIR__ . '/../includes/config.php';
+require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/functions.php';
+startSecureSession();
+requireRole(['admin', 'staff', 'branch_manager']);
+$db = getDB();
+
+// Selected month (?m=YYYY-MM). Default: last month — fees are worked out at month end.
+$monthStart = feeMonthStart(preg_match('/^\d{4}-\d{2}$/', $_REQUEST['m'] ?? '') ? $_REQUEST['m'] : date('Y-m', strtotime('first day of last month')));
+$prevMonth  = date('Y-m-01', strtotime("$monthStart -1 month"));
+$nextMonth  = date('Y-m-01', strtotime("$monthStart +1 month"));
+$monthLabel = feeMonthLabel($monthStart);
+$dueDate    = feeMonthDueDate($monthStart);
+
+// One row per student for the month: active students, plus anyone who has a record that month.
+function monthlyBaseSql(): string {
+    return "SELECT * FROM (
+        SELECT s.id AS student_id, s.student_ref, CONCAT(s.first_name,' ',s.last_name) AS student_name, s.centre,
+               s.status AS student_status, s.credit_balance,
+               i.id AS invoice_id, i.amount_due, i.written_off, i.writeoff_note, i.due_date,
+               COALESCE(pp.paid, 0) AS paid, pp.first_paid, pp.last_paid,
+               CASE WHEN i.id IS NULL THEN NULL ELSE " . FEE_BALANCE_SQL . " END AS balance,
+               " . feeStatusSql() . " AS fee_status,
+               (SELECT pi.amount_due FROM invoices pi WHERE pi.student_id = s.id AND pi.billing_month = ?
+                  AND pi.status NOT IN ('cancelled','refunded') ORDER BY pi.id DESC LIMIT 1) AS prev_amount
+        FROM students s
+        LEFT JOIN invoices i ON i.student_id = s.id AND i.billing_month = ? AND i.status NOT IN ('cancelled','refunded')
+        " . FEE_PAID_JOIN . "
+        WHERE s.status = 'active' OR i.id IS NOT NULL
+    ) x";
+}
+
+function monthlyFilter(string $monthStart, string $prevMonth): array {
+    $where  = ['1=1'];
+    $params = [$prevMonth, $monthStart];
+    $status = $_GET['status'] ?? '';
+    if ($status === 'outstanding') {
+        $where[] = "x.fee_status IN ('part_paid','owed','overdue')";
+    } elseif ($status !== '' && isset(feeStatuses()[$status])) {
+        $where[] = 'x.fee_status = ?'; $params[] = $status;
+    }
+    $q = trim($_GET['q'] ?? '');
+    if ($q !== '') {
+        $where[] = '(x.student_name LIKE ? OR x.student_ref LIKE ?)';
+        array_push($params, "%$q%", "%$q%");
+    }
+    $centre = $_GET['centre'] ?? '';
+    if ($centre !== '') { $where[] = 'x.centre = ?'; $params[] = $centre; }
+    return [monthlyBaseSql() . ' WHERE ' . implode(' AND ', $where), $params];
+}
+
+function monthlyJson(array $data, int $code = 200): void {
+    http_response_code($code);
+    header('Content-Type: application/json');
+    echo json_encode($data);
+    exit;
+}
+
+// ── POST actions (JSON) ─────────────────────────────────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!verifyCsrf(false)) monthlyJson(['ok' => false, 'error' => 'Session expired — please refresh the page.'], 400);
+    $action    = $_POST['action'] ?? '';
+    $studentId = (int) ($_POST['student_id'] ?? 0);
+    $invoiceId = (int) ($_POST['invoice_id'] ?? 0);
+
+    try {
+        if ($action === 'set_expected') {
+            $raw = trim((string) ($_POST['amount'] ?? ''));
+            if ($raw !== '' && (!is_numeric($raw) || (float) $raw < 0)) monthlyJson(['ok' => false, 'error' => 'Enter a valid amount.'], 422);
+            $amount = $raw === '' ? 0.0 : round((float) $raw, 2);
+
+            $stu = $db->prepare('SELECT id, student_ref FROM students WHERE id = ?');
+            $stu->execute([$studentId]);
+            if (!$stu->fetch()) monthlyJson(['ok' => false, 'error' => 'Student not found.'], 404);
+
+            $ex = $db->prepare("SELECT i.id, i.invoice_number, (SELECT COUNT(*) FROM payments p WHERE p.invoice_id = i.id) AS n_pay
+                                FROM invoices i WHERE i.student_id = ? AND i.billing_month = ? AND i.status NOT IN ('cancelled','refunded')
+                                ORDER BY i.id DESC LIMIT 1");
+            $ex->execute([$studentId, $monthStart]);
+            $existing = $ex->fetch();
+
+            if ($amount <= 0) {
+                if ($existing) {
+                    if ((int) $existing['n_pay'] > 0) monthlyJson(['ok' => false, 'error' => 'Payments are already recorded for this month — the amount can\'t be cleared.'], 422);
+                    $db->prepare('UPDATE bank_transactions SET suggested_invoice_id = NULL WHERE suggested_invoice_id = ?')->execute([$existing['id']]);
+                    $db->prepare('DELETE FROM invoices WHERE id = ?')->execute([$existing['id']]);
+                    logActivity('fee_month_cleared', "Cleared {$monthLabel} expected fee for student #{$studentId}");
+                }
+                monthlyJson(['ok' => true]);
+            }
+
+            if ($existing) {
+                $db->prepare('UPDATE invoices SET amount = ?, discount = 0, amount_due = ?, due_date = ?, updated_at = NOW() WHERE id = ?')
+                   ->execute([$amount, $amount, $dueDate, $existing['id']]);
+                $id = (int) $existing['id'];
+            } else {
+                $db->prepare("INSERT INTO invoices (invoice_number, student_id, amount, discount, amount_due, period_label, billing_month, due_date, status, created_by)
+                              VALUES (?,?,?,0,?,?,?,?,'unpaid',?)")
+                   ->execute([generateInvoiceNumber(), $studentId, $amount, $amount, $monthLabel, $monthStart, $dueDate, currentUserId() ?: null]);
+                $id = (int) $db->lastInsertId();
+            }
+            recalcInvoiceStatus($db, $id);
+            logActivity('fee_month_set', "Set {$monthLabel} expected fee for student #{$studentId} to £" . number_format($amount, 2));
+            monthlyJson(['ok' => true, 'invoice_id' => $id]);
+        }
+
+        if ($action === 'copy_last') {
+            $rows = $db->prepare("SELECT s.id, (SELECT pi.amount_due FROM invoices pi WHERE pi.student_id = s.id AND pi.billing_month = ?
+                                       AND pi.status NOT IN ('cancelled','refunded') ORDER BY pi.id DESC LIMIT 1) AS prev_amount
+                                  FROM students s
+                                  WHERE s.status = 'active'
+                                    AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.student_id = s.id AND i.billing_month = ? AND i.status NOT IN ('cancelled','refunded'))");
+            $rows->execute([$prevMonth, $monthStart]);
+            $ins = $db->prepare("INSERT INTO invoices (invoice_number, student_id, amount, discount, amount_due, period_label, billing_month, due_date, status, created_by)
+                                 VALUES (?,?,?,0,?,?,?,?,'unpaid',?)");
+            $n = 0;
+            $db->beginTransaction();
+            foreach ($rows->fetchAll() as $r) {
+                if ((float) $r['prev_amount'] <= 0) continue;
+                $ins->execute([generateInvoiceNumber(), $r['id'], $r['prev_amount'], $r['prev_amount'], $monthLabel, $monthStart, $dueDate, currentUserId() ?: null]);
+                recalcInvoiceStatus($db, (int) $db->lastInsertId());
+                $n++;
+            }
+            $db->commit();
+            logActivity('fee_month_copied', "Copied {$n} expected fees from " . feeMonthLabel($prevMonth) . " into {$monthLabel}");
+            monthlyJson(['ok' => true, 'message' => "Filled {$n} student" . ($n === 1 ? '' : 's') . " with last month's amount."]);
+        }
+
+        if ($action === 'record_any') {
+            $fm     = feeMonthStart((string) ($_POST['fee_month'] ?? ''));
+            $amount = round((float) ($_POST['amount'] ?? 0), 2);
+            $date   = $_POST['payment_date'] ?? date('Y-m-d');
+            $method = $_POST['method'] ?? 'cash';
+            $note   = trim((string) ($_POST['note'] ?? ''));
+            if (!$studentId) monthlyJson(['ok' => false, 'error' => 'Choose a student.'], 422);
+            if ($amount <= 0) monthlyJson(['ok' => false, 'error' => 'Enter the amount received.'], 422);
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) monthlyJson(['ok' => false, 'error' => 'Enter a valid date.'], 422);
+            if (!isset(feePaymentMethods()[$method])) $method = 'cash';
+
+            $db->beginTransaction();
+            $ex = $db->prepare("SELECT id FROM invoices WHERE student_id = ? AND billing_month = ? AND status NOT IN ('cancelled','refunded') ORDER BY id DESC LIMIT 1");
+            $ex->execute([$studentId, $fm]);
+            $invId = (int) $ex->fetchColumn();
+            if (!$invId) {
+                // No expected fee entered for that month yet — create it now
+                $expected = round((float) ($_POST['expected'] ?? 0), 2);
+                if ($expected <= 0) $expected = $amount;
+                $db->prepare("INSERT INTO invoices (invoice_number, student_id, amount, discount, amount_due, period_label, billing_month, due_date, status, created_by)
+                              VALUES (?,?,?,0,?,?,?,?,'unpaid',?)")
+                   ->execute([generateInvoiceNumber(), $studentId, $expected, $expected, feeMonthLabel($fm), $fm, feeMonthDueDate($fm), currentUserId() ?: null]);
+                $invId = (int) $db->lastInsertId();
+            }
+            applyFeeAllocations($db, [[$invId, $amount]], $date, $method, null,
+                                $note !== '' ? $note : (feePaymentMethods()[$method] . ' payment'), currentUserId() ?: null);
+            $db->commit();
+            logActivity('payment_recorded', "Recorded £" . number_format($amount, 2) . ' (' . feePaymentMethods()[$method] . ') for ' . feeMonthLabel($fm) . " fee, student #{$studentId}");
+            monthlyJson(['ok' => true, 'message' => 'Payment of £' . number_format($amount, 2) . ' recorded for ' . feeMonthLabel($fm) . '.']);
+        }
+
+        // Remaining actions act on one existing fee record
+        $inv = $db->prepare("SELECT i.*, COALESCE(pp.paid,0) AS paid, " . FEE_BALANCE_SQL . " AS balance
+                             FROM invoices i " . FEE_PAID_JOIN . " WHERE i.id = ?");
+        $inv->execute([$invoiceId]);
+        $inv = $inv->fetch();
+        if (!$inv) monthlyJson(['ok' => false, 'error' => 'Fee record not found.'], 404);
+
+        if ($action === 'record_payment') {
+            $amount = round((float) ($_POST['amount'] ?? 0), 2);
+            $date   = $_POST['payment_date'] ?? date('Y-m-d');
+            $method = $_POST['method'] ?? 'cash';
+            if ($amount <= 0) monthlyJson(['ok' => false, 'error' => 'Enter the amount received.'], 422);
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) monthlyJson(['ok' => false, 'error' => 'Enter a valid date.'], 422);
+            if (!isset(feePaymentMethods()[$method])) $method = 'cash';
+            $note = trim((string) ($_POST['note'] ?? ''));
+            $db->beginTransaction();
+            applyFeeAllocations($db, [[(int) $inv['id'], $amount]], $date, $method, null,
+                                $note !== '' ? $note : 'Recorded on Monthly Fees', currentUserId() ?: null);
+            $db->commit();
+            logActivity('payment_recorded', "Recorded £" . number_format($amount, 2) . " ({$method}) against {$inv['period_label']} fee for student #{$inv['student_id']}");
+            monthlyJson(['ok' => true]);
+        }
+
+        if ($action === 'writeoff') {
+            $note = trim((string) ($_POST['note'] ?? ''));
+            if ($note === '') monthlyJson(['ok' => false, 'error' => 'Add a note explaining the difference.'], 422);
+            $bal = (float) $inv['balance'];
+            if ($bal <= 0.005) monthlyJson(['ok' => false, 'error' => 'Nothing left to write off.'], 422);
+            $db->prepare('UPDATE invoices SET written_off = written_off + ?, writeoff_note = ? WHERE id = ?')
+               ->execute([round($bal, 2), mb_substr($note, 0, 255), $inv['id']]);
+            recalcInvoiceStatus($db, (int) $inv['id']);
+            logActivity('fee_written_off', "Wrote off £" . number_format($bal, 2) . " on {$inv['period_label']} fee for student #{$inv['student_id']}: {$note}");
+            monthlyJson(['ok' => true]);
+        }
+
+        if ($action === 'undo_writeoff') {
+            $db->prepare('UPDATE invoices SET written_off = 0, writeoff_note = NULL WHERE id = ?')->execute([$inv['id']]);
+            recalcInvoiceStatus($db, (int) $inv['id']);
+            logActivity('fee_writeoff_undone', "Undid write-off on {$inv['period_label']} fee for student #{$inv['student_id']}");
+            monthlyJson(['ok' => true]);
+        }
+
+        monthlyJson(['ok' => false, 'error' => 'Unknown action.'], 400);
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        error_log('monthly.php: ' . $e->getMessage());
+        monthlyJson(['ok' => false, 'error' => 'Could not save: ' . $e->getMessage()], 500);
+    }
+}
+
+// ── Month summary (also served as HTML partial for live refresh) ────────────
+function monthlySummary(PDO $db, string $monthStart, string $prevMonth): array {
+    $st = $db->prepare('SELECT fee_status, COUNT(*) AS n, COALESCE(SUM(amount_due),0) AS expected, COALESCE(SUM(paid),0) AS received,
+                               COALESCE(SUM(GREATEST(balance,0)),0) AS outstanding, COALESCE(SUM(written_off),0) AS written_off
+                        FROM (' . monthlyBaseSql() . ') y GROUP BY fee_status');
+    $st->execute([$prevMonth, $monthStart]);
+    $sum = ['counts' => array_fill_keys(array_keys(feeStatuses()), 0), 'expected' => 0, 'received' => 0, 'outstanding' => 0, 'written_off' => 0, 'students' => 0];
+    foreach ($st->fetchAll() as $r) {
+        $sum['counts'][$r['fee_status']] = (int) $r['n'];
+        $sum['students']    += (int) $r['n'];
+        $sum['expected']    += (float) $r['expected'];
+        $sum['received']    += (float) $r['received'];
+        $sum['outstanding'] += (float) $r['outstanding'];
+        $sum['written_off'] += (float) $r['written_off'];
+    }
+    $sum['rate'] = $sum['expected'] > 0 ? min(100, round(($sum['received'] + $sum['written_off']) / $sum['expected'] * 100)) : 0;
+    return $sum;
+}
+
+function renderMonthlySummary(array $sum, string $monthLabel, string $dueDate, string $fStatus): string {
+    $c = $sum['counts'];
+    ob_start(); ?>
+    <div class="row g-3 mb-3">
+      <div class="col-6 col-xl-3"><div class="stat-card h-100">
+        <div class="stat-label">Expected · <?= h($monthLabel) ?></div>
+        <div class="stat-value" style="font-size:1.5rem;"><?= formatMoney($sum['expected']) ?></div>
+        <div class="small text-muted mb-2"><?= $sum['students'] - $c['not_set'] ?> of <?= $sum['students'] ?> students have a fee entered</div>
+        <div class="progress" style="height:6px;"><div class="progress-bar bg-success" style="width:<?= $sum['rate'] ?>%;"></div></div>
+        <div class="small mt-1"><span class="fw-700 text-success"><?= $sum['rate'] ?>%</span> <span class="text-muted">collected</span></div>
+      </div></div>
+      <div class="col-6 col-xl-3"><div class="stat-card h-100">
+        <div class="stat-label">Received for <?= h($monthLabel) ?></div>
+        <div class="stat-value text-success" style="font-size:1.5rem;"><?= formatMoney($sum['received']) ?></div>
+        <div class="small text-muted">Payments matched to this month, whenever they arrived</div>
+      </div></div>
+      <div class="col-6 col-xl-3"><a href="#" class="text-decoration-none js-status-pill" data-status="outstanding"><div class="stat-card h-100">
+        <div class="stat-label">Still owed</div>
+        <div class="stat-value" style="font-size:1.5rem;color:#e65100;"><?= formatMoney($sum['outstanding']) ?></div>
+        <div class="small text-muted"><?= $c['owed'] + $c['part_paid'] + $c['overdue'] ?> student<?= ($c['owed'] + $c['part_paid'] + $c['overdue']) === 1 ? '' : 's' ?> · due by <?= formatDate($dueDate) ?></div>
+      </div></a></div>
+      <div class="col-6 col-xl-3"><div class="stat-card h-100">
+        <div class="stat-label">Written off</div>
+        <div class="stat-value text-secondary" style="font-size:1.5rem;"><?= formatMoney($sum['written_off']) ?></div>
+        <div class="small text-muted"><?= $c['written_off'] ?> accepted short payment<?= $c['written_off'] === 1 ? '' : 's' ?></div>
+      </div></div>
+    </div>
+    <div class="d-flex flex-wrap gap-2 mb-3" id="statusPills">
+      <?php
+        $pills = ['' => ['All', $sum['students'], 'dark'], 'outstanding' => ['Not fully paid', $c['owed'] + $c['part_paid'] + $c['overdue'], 'danger']];
+        foreach (feeStatuses() as $k => $s) {
+            if ($k === 'cancelled') continue;
+            $color = ['orange' => 'warning', 'light' => 'secondary'][$s[1]] ?? $s[1];
+            $pills[$k] = [$s[0], $c[$k], $color];
+        }
+        foreach ($pills as $k => [$label, $count, $color]): ?>
+        <button type="button" class="btn btn-sm <?= $fStatus === $k ? "btn-$color" : "btn-outline-$color" ?> js-status-pill" data-status="<?= $k ?>" data-color="<?= $color ?>">
+          <?= h($label) ?> <span class="badge bg-white text-dark ms-1"><?= (int) $count ?></span>
+        </button>
+      <?php endforeach; ?>
+    </div>
+    <?php return ob_get_clean();
+}
+
+// Current expected / paid for one student + month (Record Payment modal)
+if (($_GET['lookup'] ?? '') === '1') {
+    $fm = feeMonthStart((string) ($_GET['fee_month'] ?? ''));
+    $q = $db->prepare("SELECT i.amount_due, COALESCE(pp.paid,0) AS paid, " . FEE_BALANCE_SQL . " AS balance, " . feeStatusSql() . " AS fee_status
+                       FROM invoices i " . FEE_PAID_JOIN . "
+                       WHERE i.student_id = ? AND i.billing_month = ? AND i.status NOT IN ('cancelled','refunded') ORDER BY i.id DESC LIMIT 1");
+    $q->execute([(int) ($_GET['student_id'] ?? 0), $fm]);
+    $r = $q->fetch();
+    $p = $db->prepare("SELECT pi.amount_due FROM invoices pi WHERE pi.student_id = ? AND pi.billing_month < ? AND pi.status NOT IN ('cancelled','refunded') ORDER BY pi.billing_month DESC, pi.id DESC LIMIT 1");
+    $p->execute([(int) ($_GET['student_id'] ?? 0), $fm]);
+    monthlyJson($r ? ['exists' => true, 'expected' => (float) $r['amount_due'], 'paid' => (float) $r['paid'], 'balance' => (float) $r['balance'],
+                      'status' => feeStatuses()[$r['fee_status']][0] ?? $r['fee_status']]
+                   : ['exists' => false, 'last' => (float) ($p->fetchColumn() ?: 0)]);
+}
+
+if (($_GET['summary'] ?? '') === '1') {
+    echo renderMonthlySummary(monthlySummary($db, $monthStart, $prevMonth), $monthLabel, $dueDate, $_GET['status'] ?? '');
+    exit;
+}
+
+// ── Grid data / CSV ─────────────────────────────────────────────────────────
+function moneyDiffCell(?float $balance, bool $hasFee): string {
+    if (!$hasFee) return '<span class="text-muted">—</span>';
+    if (abs($balance) < 0.005) return '<span class="text-success fw-600"><i class="bi bi-check2"></i> £0.00</span>';
+    if ($balance > 0) return '<span class="fw-700 text-danger">' . formatMoney($balance) . ' pending</span>';
+    return '<span class="fw-600 text-primary">' . formatMoney(-$balance) . ' over</span>';
+}
+
+if (($_GET['ajax'] ?? '') === '1' || ($_GET['export'] ?? '') === 'csv') {
+    [$sql, $params] = monthlyFilter($monthStart, $prevMonth);
+
+    if (($_GET['export'] ?? '') === 'csv') {
+        $stmt = $db->prepare("$sql ORDER BY x.student_ref ASC");
+        $stmt->execute($params);
+        header('Content-Type: text/csv; charset=utf-8');
+        header('Content-Disposition: attachment; filename="monthly-fees-' . substr($monthStart, 0, 7) . '.csv"');
+        $out = fopen('php://output', 'w');
+        fputcsv($out, ['Month', 'Student ID', 'Student', 'Centre', 'Expected', 'Received', 'Written off', 'Balance', 'Last payment', 'Status', 'Write-off note']);
+        $labels = feeStatuses();
+        while ($r = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            fputcsv($out, [$monthLabel, $r['student_ref'], $r['student_name'], $r['centre'],
+                $r['invoice_id'] ? number_format((float) $r['amount_due'], 2, '.', '') : '',
+                number_format((float) $r['paid'], 2, '.', ''), number_format((float) $r['written_off'], 2, '.', ''),
+                $r['invoice_id'] ? number_format((float) $r['balance'], 2, '.', '') : '',
+                $r['last_paid'] ?? '', $labels[$r['fee_status']][0] ?? $r['fee_status'], $r['writeoff_note'] ?? '']);
+        }
+        exit;
+    }
+
+    $siblings = studentSiblings($db);
+    $names = [];
+    if ($siblings) {
+        foreach ($db->query("SELECT id, student_ref, first_name FROM students") as $s) $names[(int) $s['id']] = $s['first_name'] . ' (' . $s['student_ref'] . ')';
+    }
+    require_once __DIR__ . '/../includes/datatable-helper.php';
+    handleDataTableRequest(
+        $db, $sql, $params,
+        ['x.student_ref', 'x.student_name', 'x.amount_due', 'x.paid', 'x.balance', 'x.last_paid', 'x.fee_status'],
+        function (array $r) use ($siblings, $names, $dueDate): array {
+            $sid    = (int) $r['student_id'];
+            $hasFee = $r['invoice_id'] !== null;
+            $bal    = $hasFee ? (float) $r['balance'] : null;
+
+            $sib = '';
+            if (!empty($siblings[$sid])) {
+                $list = implode(', ', array_map(fn($x) => $names[$x] ?? "#$x", $siblings[$sid]));
+                $sib = ' <i class="bi bi-people-fill text-info" title="Siblings: ' . h($list) . '"></i>';
+            }
+            $nameCell = '<a href="../students/view.php?id=' . $sid . '" class="text-decoration-none fw-600 text-nowrap">' . h($r['student_name']) . '</a>' . $sib
+                      . ($r['student_status'] !== 'active' ? ' <span class="badge bg-light text-muted border">' . h($r['student_status']) . '</span>' : '');
+
+            $prev = (float) $r['prev_amount'];
+            $expected = '<div class="input-group input-group-sm" style="width:120px;"><span class="input-group-text px-2">£</span>'
+                      . '<input type="number" step="0.01" min="0" class="form-control js-expected" data-student="' . $sid . '"'
+                      . ' value="' . ($hasFee ? h(number_format((float) $r['amount_due'], 2, '.', '')) : '') . '"'
+                      . ' data-orig="' . ($hasFee ? h(number_format((float) $r['amount_due'], 2, '.', '')) : '') . '"'
+                      . ($prev > 0 ? ' placeholder="' . h(number_format($prev, 2, '.', '')) . '" title="Last month: £' . h(number_format($prev, 2)) . '"' : ' placeholder="—"')
+                      . '></div>';
+
+            $paid = (float) $r['paid'];
+            $receivedCell = $paid > 0 ? '<span class="text-success fw-600">' . formatMoney($paid) . '</span>' : '<span class="text-muted">—</span>';
+            if ((float) $r['written_off'] > 0) {
+                $receivedCell .= '<div class="small text-muted text-nowrap" title="' . h($r['writeoff_note'] ?? '') . '">+ ' . formatMoney($r['written_off']) . ' written off</div>';
+            }
+
+            $paidOn = '<span class="text-muted">—</span>';
+            if ($r['last_paid']) {
+                $late = $r['last_paid'] > ($r['due_date'] ?: $dueDate);
+                $paidOn = '<span class="text-nowrap ' . ($late ? 'text-warning-emphasis fw-600' : '') . '">' . formatDate($r['last_paid']) . '</span>';
+                if ($r['first_paid'] !== $r['last_paid']) $paidOn = '<span class="small text-muted text-nowrap">' . formatDate($r['first_paid'], 'd M') . ' – </span>' . $paidOn;
+            }
+
+            $status = feeStatusBadge($r['fee_status']);
+            if ($r['fee_status'] === 'part_paid' && $r['due_date'] && date('Y-m-d') > $r['due_date']) {
+                $status .= '<div class="small text-danger">past due</div>';
+            }
+
+            $actions = '';
+            if ($hasFee) {
+                $data = ' data-invoice="' . (int) $r['invoice_id'] . '" data-name="' . h($r['student_name'] . ' (' . $r['student_ref'] . ')') . '"'
+                      . ' data-expected="' . h($r['amount_due']) . '" data-paid="' . h($paid) . '" data-balance="' . h(max(0, $bal)) . '"';
+                if ($bal > 0.005) {
+                    $actions .= '<button type="button" class="btn btn-sm btn-success py-0 px-2 js-pay"' . $data . ' title="Record cash / manual payment"><i class="bi bi-cash"></i></button>';
+                    if ($paid > 0) $actions .= '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 js-writeoff"' . $data . ' title="Accept the difference and close this month">Write off</button>';
+                }
+                if ((float) $r['written_off'] > 0) {
+                    $actions .= '<button type="button" class="btn btn-sm btn-link py-0 px-1 small js-undo-writeoff"' . $data . '>Undo write-off</button>';
+                }
+            }
+
+            return [
+                '<span class="badge bg-light text-dark border">' . h($r['student_ref']) . '</span>',
+                $nameCell,
+                $expected,
+                $receivedCell,
+                moneyDiffCell($bal, $hasFee),
+                $paidOn,
+                $status,
+                '<div class="d-flex gap-1 justify-content-end">' . $actions . '</div>',
+            ];
+        },
+        'x.student_ref ASC'
+    );
+}
+
+// ── Payment history matrix (last 6 months up to the selected month) ────────
+$histMonths = [];
+for ($k = 5; $k >= 0; $k--) $histMonths[] = date('Y-m-01', strtotime("$monthStart -$k month"));
+$hist = $db->prepare("SELECT s.id AS student_id, s.student_ref, CONCAT(s.first_name,' ',s.last_name) AS student_name,
+                             i.billing_month, i.amount_due, COALESCE(pp.paid,0) AS paid, pp.last_paid, " . feeStatusSql() . " AS fee_status
+                      FROM invoices i JOIN students s ON s.id = i.student_id " . FEE_PAID_JOIN . "
+                      WHERE i.billing_month BETWEEN ? AND ? AND i.status NOT IN ('cancelled','refunded')
+                      ORDER BY s.student_ref, i.billing_month");
+$hist->execute([$histMonths[0], $monthStart]);
+$matrix = [];
+foreach ($hist->fetchAll() as $h) {
+    $sid = (int) $h['student_id'];
+    $matrix[$sid] ??= ['ref' => $h['student_ref'], 'name' => $h['student_name'], 'cells' => [], 'late' => 0];
+    $matrix[$sid]['cells'][$h['billing_month']] = $h;
+    if (in_array($h['fee_status'], ['paid_late', 'overdue'], true)
+        || ($h['fee_status'] === 'part_paid' && $h['billing_month'] < $monthStart)) {
+        $matrix[$sid]['late']++;
+    }
+}
+uasort($matrix, fn($a, $b) => [$b['late'], $a['ref']] <=> [$a['late'], $b['ref']]);
+$usuallyLate = count(array_filter($matrix, fn($m) => $m['late'] >= 2));
+
+$sum = monthlySummary($db, $monthStart, $prevMonth);
+try {
+    $unmatchedBankTx = (int) $db->query("SELECT COUNT(*) FROM bank_transactions WHERE status='unmatched' AND amount > 0")->fetchColumn();
+} catch (Throwable $e) { $unmatchedBankTx = 0; }
+$centres = $db->query("SELECT DISTINCT centre FROM students WHERE centre IS NOT NULL AND centre <> '' ORDER BY centre")->fetchAll(PDO::FETCH_COLUMN);
+$fStatus = $_GET['status'] ?? '';
+
+$page_title   = 'Monthly Fees';
+$page_section = 'fees';
+require_once __DIR__ . '/../includes/header.php';
+$ym = fn($d) => substr($d, 0, 7);
+?>
+
+<div class="page-header">
+  <h1><i class="bi bi-calendar2-check me-2" style="color:var(--gold);"></i>Monthly Fees</h1>
+  <div class="d-flex gap-2 flex-wrap align-items-center">
+    <button type="button" class="btn btn-sm btn-dark js-record-any"><i class="bi bi-cash-coin me-1"></i>Record Payment</button>
+    <a href="bank-transactions.php" class="btn btn-sm btn-success">
+      <i class="bi bi-bank me-1"></i>Match Bank Payments
+      <?php if ($unmatchedBankTx > 0): ?><span class="badge bg-warning text-dark ms-1"><?= $unmatchedBankTx ?></span><?php endif; ?>
+    </a>
+    <a href="index.php?period=all" class="btn btn-sm btn-outline-secondary"><i class="bi bi-list-ul me-1"></i>All records</a>
+  </div>
+</div>
+
+<!-- Month picker -->
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div class="btn-group">
+    <a href="?m=<?= $ym($prevMonth) ?>" class="btn btn-sm btn-outline-dark" title="Previous month"><i class="bi bi-chevron-left"></i></a>
+    <input type="month" id="monthPicker" class="form-control form-control-sm fw-700 text-center rounded-0" style="width:170px;" value="<?= $ym($monthStart) ?>">
+    <a href="?m=<?= $ym($nextMonth) ?>" class="btn btn-sm btn-outline-dark" title="Next month"><i class="bi bi-chevron-right"></i></a>
+  </div>
+  <span class="small text-muted"><i class="bi bi-info-circle me-1"></i>On time = fully paid by <strong><?= formatDate($dueDate) ?></strong> (<?= feeDueDay() ?>th of the following month)</span>
+</div>
+
+<div id="feeSummary"><?= renderMonthlySummary($sum, $monthLabel, $dueDate, $fStatus) ?></div>
+
+<div class="stat-card mb-3">
+  <div class="row g-2 align-items-center">
+    <div class="col-sm-6 col-lg-4">
+      <div class="input-group input-group-sm">
+        <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+        <input type="search" data-dt-filter="q" class="form-control" placeholder="Search student name or TPA ID…">
+      </div>
+    </div>
+    <?php if (count($centres) > 1): ?>
+    <div class="col-sm-3 col-lg-2">
+      <select data-dt-filter="centre" class="form-select form-select-sm">
+        <option value="">All centres</option>
+        <?php foreach ($centres as $c): ?><option value="<?= h($c) ?>"><?= h($c) ?></option><?php endforeach; ?>
+      </select>
+    </div>
+    <?php endif; ?>
+    <div class="col-sm-auto ms-sm-auto d-flex gap-2">
+      <button type="button" id="copyLast" class="btn btn-sm btn-outline-primary" title="Fill empty amounts with each student's <?= h(feeMonthLabel($prevMonth)) ?> fee">
+        <i class="bi bi-copy me-1"></i>Copy <?= h(date('M', strtotime($prevMonth))) ?> amounts
+      </button>
+      <a href="#" id="exportCsv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>CSV</a>
+    </div>
+  </div>
+  <input type="hidden" id="statusFilter" data-dt-filter="status" value="<?= h($fStatus) ?>">
+  <input type="hidden" data-dt-filter="m" value="<?= $ym($monthStart) ?>">
+  <div class="small text-muted mt-2"><i class="bi bi-pencil me-1"></i>Type each student's expected fee in the <strong>Expected</strong> box — it saves automatically. Clear a box to remove that month's fee (only if nothing has been paid).</div>
+</div>
+
+<div class="tpa-table table-responsive mb-4">
+  <table class="table table-hover mb-0 dt-table-ajax align-middle" id="monthlyTable" data-ajax-url="?ajax=1" data-order-col="0" data-order-dir="asc" style="font-size:.88rem;">
+    <thead><tr><th>Student ID</th><th>Student</th><th>Expected</th><th>Received</th><th>Difference</th><th>Paid on</th><th>Status</th><th class="no-sort"></th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<!-- Payment history -->
+<div class="stat-card mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+    <div class="fw-700" style="font-size:.95rem;"><i class="bi bi-grid-3x3-gap me-1"></i>Payment history — last 6 months</div>
+    <div class="d-flex gap-2 align-items-center">
+      <div class="form-check form-switch mb-0">
+        <input class="form-check-input" type="checkbox" id="onlyLate">
+        <label class="form-check-label small" for="onlyLate">Usually late only <span class="badge bg-warning text-dark"><?= $usuallyLate ?></span></label>
+      </div>
+      <input type="search" id="histSearch" class="form-control form-control-sm" style="width:180px;" placeholder="Filter…">
+    </div>
+  </div>
+  <div class="d-flex flex-wrap gap-2 small mb-2">
+    <?php foreach (['paid_on_time', 'paid_late', 'part_paid', 'owed', 'overdue', 'written_off'] as $k): ?><?= feeStatusBadge($k) ?><?php endforeach; ?>
+  </div>
+  <?php if (!$matrix): ?>
+    <div class="text-muted small text-center py-3">No monthly fees recorded in this period yet.</div>
+  <?php else: ?>
+  <div class="table-responsive" style="max-height:480px;">
+    <table class="table table-sm table-bordered mb-0 align-middle" id="histTable" style="font-size:.8rem;">
+      <thead class="table-light" style="position:sticky;top:0;">
+        <tr><th>Student</th><?php foreach ($histMonths as $hm): ?><th class="text-center"><a href="?m=<?= $ym($hm) ?>" class="text-decoration-none text-dark"><?= date('M y', strtotime($hm)) ?></a></th><?php endforeach; ?><th class="text-center" title="Months paid late or not paid">Late</th></tr>
+      </thead>
+      <tbody>
+      <?php
+        $cellBg = ['paid_on_time' => '#d1e7dd', 'paid_late' => '#fff3cd', 'part_paid' => '#ffe0b2', 'owed' => '#cff4fc', 'overdue' => '#f8d7da', 'written_off' => '#e2e3e5'];
+        $labels = feeStatuses();
+        foreach ($matrix as $sid => $m): ?>
+        <tr data-late="<?= $m['late'] ?>" data-text="<?= h(strtolower($m['ref'] . ' ' . $m['name'])) ?>">
+          <td class="text-nowrap"><span class="badge bg-light text-dark border"><?= h($m['ref']) ?></span> <a href="../students/view.php?id=<?= $sid ?>" class="text-decoration-none"><?= h($m['name']) ?></a></td>
+          <?php foreach ($histMonths as $hm): $cell = $m['cells'][$hm] ?? null; ?>
+            <?php if (!$cell): ?>
+              <td class="text-center text-muted">·</td>
+            <?php else: ?>
+              <td class="text-center" style="background:<?= $cellBg[$cell['fee_status']] ?? '#fff' ?>;"
+                  title="<?= h(($labels[$cell['fee_status']][0] ?? '') . ' — £' . number_format((float) $cell['paid'], 2) . ' of £' . number_format((float) $cell['amount_due'], 2) . ($cell['last_paid'] ? ', paid ' . formatDate($cell['last_paid']) : '')) ?>">
+                <?= formatMoney($cell['amount_due']) ?>
+              </td>
+            <?php endif; ?>
+          <?php endforeach; ?>
+          <td class="text-center fw-700 <?= $m['late'] >= 2 ? 'text-danger' : ($m['late'] ? 'text-warning-emphasis' : 'text-success') ?>"><?= $m['late'] ?></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
+  <?php endif; ?>
+</div>
+
+<!-- Record payment modal -->
+<div class="modal fade" id="payModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="payForm" data-no-ajax="1">
+      <div class="modal-header"><h5 class="modal-title">Record payment</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div class="small text-muted mb-3" id="payInfo"></div>
+        <input type="hidden" name="invoice_id">
+        <div class="row g-2">
+          <div class="col-6"><label class="form-label small fw-600">Amount received (£)</label><input type="number" step="0.01" min="0.01" name="amount" class="form-control" required></div>
+          <div class="col-6"><label class="form-label small fw-600">Date received</label><input type="date" name="payment_date" class="form-control" value="<?= date('Y-m-d') ?>" required></div>
+          <div class="col-6"><label class="form-label small fw-600">Method</label>
+            <select name="method" class="form-select"><?php foreach (feePaymentMethods() as $k => $l): ?><option value="<?= $k ?>" <?= $k === 'cash' ? 'selected' : '' ?>><?= h($l) ?></option><?php endforeach; ?></select></div>
+          <div class="col-6"><label class="form-label small fw-600">Note</label><input type="text" name="note" class="form-control" maxlength="200" placeholder="optional"></div>
+        </div>
+        <div class="form-text">Bank transfers are best matched from <a href="bank-transactions.php">Bank Transactions</a> so they're linked to the statement line.</div>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-success">Save payment</button></div>
+    </form>
+  </div>
+</div>
+
+<!-- Record any payment: choose student + fee month -->
+<?php
+  $activeStudents = $db->query("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name FROM students WHERE status = 'active' ORDER BY student_ref")->fetchAll();
+  $monthOpts = [];
+  for ($k = -12; $k <= 3; $k++) $monthOpts[] = date('Y-m', strtotime(date('Y-m-01') . " $k month"));
+  if (!in_array($ym($monthStart), $monthOpts, true)) $monthOpts[] = $ym($monthStart);
+  rsort($monthOpts);
+?>
+<div class="modal fade" id="anyPayModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="anyPayForm" data-no-ajax="1">
+      <div class="modal-header"><h5 class="modal-title"><i class="bi bi-cash-coin me-2"></i>Record payment</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div class="row g-2">
+          <div class="col-12"><label class="form-label small fw-600">Student</label>
+            <input type="text" class="form-control form-control-sm mb-1 js-student-filter" placeholder="Type to filter by name or TPA ID…">
+            <select name="student_id" class="form-select" size="5" required>
+              <?php foreach ($activeStudents as $s): ?><option value="<?= (int) $s['id'] ?>"><?= h($s['student_ref'] . ' — ' . $s['name']) ?></option><?php endforeach; ?>
+            </select></div>
+          <div class="col-6"><label class="form-label small fw-600">Fee month</label>
+            <select name="fee_month" class="form-select">
+              <?php foreach ($monthOpts as $mo): ?><option value="<?= $mo ?>" <?= $mo === $ym($monthStart) ? 'selected' : '' ?>><?= date('M Y', strtotime("$mo-01")) ?></option><?php endforeach; ?>
+            </select></div>
+          <div class="col-6"><label class="form-label small fw-600">Paid by</label>
+            <select name="method" class="form-select"><?php foreach (feePaymentMethods() as $k => $l): ?><option value="<?= $k ?>" <?= $k === 'cash' ? 'selected' : '' ?>><?= h($l) ?></option><?php endforeach; ?></select></div>
+          <div class="col-12"><div class="small rounded p-2 js-any-info" style="background:#f6f8fb;">Choose a student to see what's owed.</div></div>
+          <div class="col-6 js-any-expected d-none"><label class="form-label small fw-600">Expected fee for this month (£)</label>
+            <input type="number" step="0.01" min="0" name="expected" class="form-control"><div class="form-text">No fee entered for this month yet.</div></div>
+          <div class="col-6"><label class="form-label small fw-600">Amount received (£)</label><input type="number" step="0.01" min="0.01" name="amount" class="form-control" required></div>
+          <div class="col-6"><label class="form-label small fw-600">Date received</label><input type="date" name="payment_date" class="form-control" value="<?= date('Y-m-d') ?>" required></div>
+          <div class="col-12"><label class="form-label small fw-600">Note</label><input type="text" name="note" class="form-control" maxlength="200" placeholder="optional — e.g. receipt no., deposited at Barclays Romford"></div>
+        </div>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-success">Save payment</button></div>
+    </form>
+  </div>
+</div>
+
+<!-- Write off modal -->
+<div class="modal fade" id="writeoffModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="writeoffForm" data-no-ajax="1">
+      <div class="modal-header"><h5 class="modal-title">Write off difference</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div id="writeoffInfo" class="mb-3"></div>
+        <input type="hidden" name="invoice_id">
+        <label class="form-label small fw-600">Reason <span class="text-danger">*</span></label>
+        <input type="text" name="note" class="form-control" maxlength="250" required placeholder="e.g. Missed 1 session — agreed with parent">
+        <div class="form-text">The month will be marked complete. You can undo this later.</div>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-dark">Write off &amp; close</button></div>
+    </form>
+  </div>
+</div>
+
+<?php
+$csrf = h(csrfToken());
+$monthParam = $ym($monthStart);
+$prevLabel = h(feeMonthLabel($prevMonth));
+$extra_js = <<<JS
+<script>
+(function () {
+  const CSRF = '{$csrf}', MONTH = '{$monthParam}';
+  const table = () => $('#monthlyTable').DataTable();
+  const money = v => '£' + Number(v).toFixed(2);
+
+  const post = (data) => {
+    const fd = new FormData();
+    fd.append('csrf_token', CSRF); fd.append('m', MONTH);
+    Object.entries(data).forEach(([k, v]) => fd.append(k, v));
+    return fetch('monthly.php?m=' + MONTH, { method: 'POST', body: fd, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(r => r.json().catch(() => ({ ok: false, error: 'Unexpected server response' })));
+  };
+  const toast = (msg, ok = true) => {
+    if (window.showToast) return window.showToast(msg, ok ? 'success' : 'danger');
+    if (!ok) alert(msg);
+  };
+  const refresh = () => {
+    table().ajax.reload(null, false);
+    const params = new URLSearchParams({ summary: 1, m: MONTH, status: document.getElementById('statusFilter').value });
+    fetch('monthly.php?' + params).then(r => r.text()).then(html => { document.getElementById('feeSummary').innerHTML = html; });
+  };
+
+  // Status pills / cards (delegated: the summary block is re-rendered after edits)
+  document.addEventListener('click', e => {
+    const pill = e.target.closest('.js-status-pill');
+    if (!pill) return;
+    e.preventDefault();
+    const st = pill.dataset.status;
+    const input = document.getElementById('statusFilter');
+    input.value = st;
+    document.querySelectorAll('#statusPills .js-status-pill').forEach(b => {
+      const c = b.dataset.color;
+      b.classList.toggle('btn-' + c, b.dataset.status === st);
+      b.classList.toggle('btn-outline-' + c, b.dataset.status !== st);
+    });
+    input.dispatchEvent(new Event('change'));
+  });
+
+  // Month picker
+  document.getElementById('monthPicker').addEventListener('change', e => { if (e.target.value) location.search = '?m=' + e.target.value; });
+
+  // Inline expected amount — save on change / Enter
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.classList.contains('js-expected')) { e.preventDefault(); e.target.blur(); }
+  });
+  document.addEventListener('change', e => {
+    const inp = e.target;
+    if (!inp.classList.contains('js-expected')) return;
+    if (inp.value === inp.dataset.orig) return;
+    inp.disabled = true;
+    post({ action: 'set_expected', student_id: inp.dataset.student, amount: inp.value }).then(res => {
+      inp.disabled = false;
+      if (!res.ok) { toast(res.error || 'Could not save', false); inp.value = inp.dataset.orig; return; }
+      inp.dataset.orig = inp.value;
+      inp.classList.add('is-valid');
+      setTimeout(refresh, 250);
+    });
+  });
+
+  document.getElementById('copyLast').addEventListener('click', () => {
+    if (!confirm("Fill every empty amount with that student's {$prevLabel} fee? Amounts already entered are not changed.")) return;
+    post({ action: 'copy_last' }).then(res => { toast(res.ok ? res.message : (res.error || 'Failed'), res.ok); refresh(); });
+  });
+
+  // Record payment
+  const payModal = document.getElementById('payModal'), payForm = document.getElementById('payForm');
+  const woModal = document.getElementById('writeoffModal'), woForm = document.getElementById('writeoffForm');
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.js-pay, .js-writeoff, .js-undo-writeoff');
+    if (!b) return;
+    const d = b.dataset;
+    if (b.classList.contains('js-pay')) {
+      payForm.invoice_id.value = d.invoice;
+      payForm.amount.value = Number(d.balance).toFixed(2);
+      payForm.note.value = '';
+      document.getElementById('payInfo').innerHTML = '<strong>' + d.name + '</strong><br>Expected ' + money(d.expected) + ' · received ' + money(d.paid) + ' · <span class="text-danger fw-600">' + money(d.balance) + ' pending</span>';
+      bootstrap.Modal.getOrCreateInstance(payModal).show();
+    } else if (b.classList.contains('js-writeoff')) {
+      woForm.invoice_id.value = d.invoice;
+      woForm.note.value = '';
+      document.getElementById('writeoffInfo').innerHTML = '<strong>' + d.name + '</strong><table class="table table-sm mt-2 mb-0"><tr><td>Expected</td><td class="text-end">' + money(d.expected) + '</td></tr><tr><td>Received</td><td class="text-end">' + money(d.paid) + '</td></tr><tr class="fw-700"><td>Difference to write off</td><td class="text-end text-danger">' + money(d.balance) + '</td></tr></table>';
+      bootstrap.Modal.getOrCreateInstance(woModal).show();
+    } else if (confirm('Undo the write-off for ' + d.name + '? The difference will show as pending again.')) {
+      post({ action: 'undo_writeoff', invoice_id: d.invoice }).then(res => { if (!res.ok) toast(res.error, false); refresh(); });
+    }
+  });
+  const submitModal = (form, modal, action) => form.addEventListener('submit', e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form)); data.action = action;
+    const btn = form.querySelector('[type=submit]'); btn.disabled = true;
+    post(data).then(res => {
+      btn.disabled = false;
+      if (!res.ok) { toast(res.error || 'Could not save', false); return; }
+      bootstrap.Modal.getInstance(modal).hide();
+      toast('Saved');
+      refresh();
+    });
+  });
+  submitModal(payForm, payModal, 'record_payment');
+  submitModal(woForm, woModal, 'writeoff');
+
+  // Record any payment (choose student + month)
+  const anyModal = document.getElementById('anyPayModal'), anyForm = document.getElementById('anyPayForm');
+  const anyInfo = anyForm.querySelector('.js-any-info'), anyExp = anyForm.querySelector('.js-any-expected');
+  document.querySelector('.js-record-any').addEventListener('click', () => {
+    anyForm.reset(); anyForm.amount.dataset.auto = ''; anyInfo.textContent = "Choose a student to see what's owed."; anyExp.classList.add('d-none');
+    bootstrap.Modal.getOrCreateInstance(anyModal).show();
+  });
+  anyForm.querySelector('.js-student-filter').addEventListener('input', e => {
+    const q = e.target.value.toLowerCase();
+    [...anyForm.student_id.options].forEach(o => { o.hidden = q && !o.text.toLowerCase().includes(q); });
+  });
+  const lookup = () => {
+    const sid = anyForm.student_id.value, fm = anyForm.fee_month.value;
+    if (!sid) return;
+    fetch('monthly.php?' + new URLSearchParams({ lookup: 1, student_id: sid, fee_month: fm })).then(r => r.json()).then(d => {
+      const label = anyForm.fee_month.options[anyForm.fee_month.selectedIndex].text;
+      if (d.exists) {
+        anyExp.classList.add('d-none');
+        anyInfo.innerHTML = '<strong>' + label + ':</strong> expected ' + money(d.expected) + ' · received ' + money(d.paid) + ' · <span class="' + (d.balance > 0 ? 'text-danger fw-600' : 'text-success') + '">' + (d.balance > 0 ? money(d.balance) + ' pending' : d.status) + '</span>';
+        if (!anyForm.amount.value || anyForm.amount.dataset.auto === '1') { anyForm.amount.value = d.balance > 0 ? Number(d.balance).toFixed(2) : ''; anyForm.amount.dataset.auto = '1'; }
+      } else {
+        anyExp.classList.remove('d-none');
+        if (anyForm.amount.dataset.auto === '1') { anyForm.amount.value = ''; }
+        anyForm.expected.value = d.last ? Number(d.last).toFixed(2) : '';
+        anyInfo.innerHTML = '<strong>' + label + ':</strong> no fee entered yet' + (d.last ? ' (previous month ' + money(d.last) + ')' : '') + '. Enter the expected fee below.';
+      }
+    });
+  };
+  anyForm.amount.addEventListener('input', () => { anyForm.amount.dataset.auto = ''; });
+  anyForm.student_id.addEventListener('change', lookup);
+  anyForm.fee_month.addEventListener('change', lookup);
+  anyForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(anyForm)); data.action = 'record_any';
+    const btn = anyForm.querySelector('[type=submit]'); btn.disabled = true;
+    post(data).then(res => {
+      btn.disabled = false;
+      if (!res.ok) { toast(res.error || 'Could not save', false); return; }
+      bootstrap.Modal.getInstance(anyModal).hide();
+      toast(res.message);
+      refresh();
+    });
+  });
+
+  document.getElementById('exportCsv').addEventListener('click', e => {
+    e.preventDefault();
+    const params = new URLSearchParams({ export: 'csv' });
+    document.querySelectorAll('[data-dt-filter]').forEach(f => { if (f.value) params.set(f.dataset.dtFilter, f.value); });
+    window.location = 'monthly.php?' + params;
+  });
+
+  // History matrix filters
+  const onlyLate = document.getElementById('onlyLate'), histSearch = document.getElementById('histSearch');
+  const filterHist = () => {
+    const q = (histSearch.value || '').toLowerCase();
+    document.querySelectorAll('#histTable tbody tr').forEach(tr => {
+      tr.style.display = (!onlyLate.checked || +tr.dataset.late >= 2) && (!q || tr.dataset.text.includes(q)) ? '' : 'none';
+    });
+  };
+  onlyLate.addEventListener('change', filterHist);
+  histSearch.addEventListener('input', filterHist);
+})();
+</script>
+JS;
+require_once __DIR__ . '/../includes/footer.php';

@@ -25,7 +25,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     $invId     = (int)$_POST['invoice_id'];
     $amount    = (float)$_POST['amount'];
-    $method    = $_POST['method'] ?? 'BACS';
+    $method    = $_POST['method'] ?? 'bacs';
+    if (!isset(feePaymentMethods()[$method])) $method = 'bacs';
     $payDate   = $_POST['payment_date'] ?: date('Y-m-d');
     $notes     = trim($_POST['notes'] ?? '');
 
@@ -41,19 +42,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $db->prepare('INSERT INTO payments (invoice_id,student_id,amount,method,payment_date,notes,recorded_by) VALUES (?,?,?,?,?,?,?)')
            ->execute([$invId, $inv['student_id'], $amount, $method, $payDate, $notes, currentUserId()]);
 
-        // Update invoice status
-        $totalPaid = $db->prepare('SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND reconciled=1');
-        $totalPaid->execute([$invId]); $totalPaid = (float)$totalPaid->fetchColumn();
-
-        if ($totalPaid >= $inv['amount_due']) {
-            $newStatus = 'paid';
-        } elseif ($totalPaid > 0) {
-            $newStatus = 'partial';
-        } else {
-            $newStatus = $inv['status'];
-        }
-
-        $db->prepare('UPDATE invoices SET status=?, updated_at=NOW() WHERE id=?')->execute([$newStatus, $invId]);
+        $newStatus = recalcInvoiceStatus($db, $invId);
 
         logActivity('payment_recorded', "Payment £".number_format($amount,2)." for invoice {$inv['invoice_number']}");
         setFlash('success', '✅ Payment of '.formatMoney($amount).' recorded. Invoice is now '.ucfirst($newStatus).'.');
@@ -62,7 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $unpaidInvoices = $db->query("SELECT i.id, i.invoice_number, i.amount_due, i.status, s.student_ref, CONCAT(s.first_name,' ',s.last_name) as student_name,
-        GREATEST(i.amount_due - (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=i.id AND reconciled=1), 0) AS balance
+        GREATEST(i.amount_due - i.written_off - (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=i.id AND reconciled=1), 0) AS balance
     FROM invoices i JOIN students s ON s.id=i.student_id WHERE i.status IN ('unpaid','overdue','partial') ORDER BY i.due_date ASC LIMIT 500")->fetchAll();
 
 $page_title   = 'Record Payment';
@@ -108,8 +97,8 @@ require_once __DIR__ . '/../includes/header.php';
         <div class="col-sm-6">
           <label class="form-label fw-600 small">Payment Method</label>
           <select name="method" class="form-select">
-            <?php foreach (['BACS','Cash','Card','Cheque','Other'] as $m): ?>
-              <option><?= $m ?></option>
+            <?php foreach (feePaymentMethods() as $k => $l): ?>
+              <option value="<?= $k ?>"><?= h($l) ?></option>
             <?php endforeach; ?>
           </select>
         </div>

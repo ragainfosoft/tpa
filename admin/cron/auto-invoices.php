@@ -50,6 +50,13 @@ $schedules = $db->prepare("SELECT sps.*,
 $schedules->execute([$today, $today]);
 $schedules = $schedules->fetchAll();
 
+// Fees are now entered manually each month (Fees → Monthly Fees). Recurring
+// generation only runs if explicitly re-enabled in settings.
+if (!autoInvoicingEnabled()) {
+    echo "  Recurring auto-invoicing is disabled (monthly fees are entered manually) — no invoices created.\n";
+    $schedules = [];
+}
+
 $wa = new WhatsAppService();
 
 foreach ($schedules as $sch) {

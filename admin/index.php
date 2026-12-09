@@ -110,6 +110,15 @@ $todayBatches = $db->prepare("SELECT b.*, u.name as teacher_name,
     ORDER BY b.start_time");
 $todayBatches->execute([$dayName]);
 $todayBatches = $todayBatches->fetchAll();
+
+// ── Last month's fee collection (fees are worked out at month end) ──
+$feeMonth = date('Y-m-01', strtotime('first day of last month'));
+$fs = $db->prepare("SELECT fee_status, COUNT(*) n, SUM(amount_due) expected, SUM(paid) received, SUM(GREATEST(balance,0)) owed FROM (
+        SELECT i.amount_due, COALESCE(pp.paid,0) AS paid, " . FEE_BALANCE_SQL . " AS balance, " . feeStatusSql() . " AS fee_status
+        FROM invoices i " . FEE_PAID_JOIN . " WHERE i.billing_month = ? AND i.status NOT IN ('cancelled','refunded')) t GROUP BY fee_status");
+$fs->execute([$feeMonth]);
+$feeCounts = array_fill_keys(array_keys(feeStatuses()), 0); $feeExpected = $feeReceived = $feeOwed = 0;
+foreach ($fs->fetchAll() as $r) { $feeCounts[$r['fee_status']] = (int) $r['n']; $feeExpected += $r['expected']; $feeReceived += $r['received']; $feeOwed += $r['owed']; }
 ?>
 
 <!-- ── Page header ── -->
@@ -123,6 +132,24 @@ $todayBatches = $todayBatches->fetchAll();
     <a href="students/add.php" class="btn btn-sm" style="background:var(--gold);color:var(--navy);font-weight:700;"><i class="bi bi-person-plus me-1"></i>Enrol Student</a>
   </div>
 </div>
+
+<!-- ── Last month's fees ── -->
+<a href="fees/monthly.php" class="text-decoration-none">
+<div class="stat-card mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
+    <div>
+      <div class="stat-label mb-1"><i class="bi bi-calendar2-check me-1"></i><?= h(feeMonthLabel($feeMonth)) ?> fees</div>
+      <div class="fw-700" style="color:var(--navy);"><?= formatMoney($feeReceived) ?> <span class="text-muted fw-400">received of</span> <?= formatMoney($feeExpected) ?>
+        <?php if ($feeOwed > 0): ?><span class="text-danger ms-2"><?= formatMoney($feeOwed) ?> still owed</span><?php endif; ?></div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      <?php foreach (['paid_on_time', 'paid_late', 'part_paid', 'owed', 'overdue'] as $k): ?>
+        <span class="d-inline-flex align-items-center gap-1"><?= feeStatusBadge($k) ?><strong class="text-dark"><?= $feeCounts[$k] ?></strong></span>
+      <?php endforeach; ?>
+    </div>
+  </div>
+</div>
+</a>
 
 <!-- ── Stat Cards ── -->
 <div class="row g-3 mb-4">
@@ -320,7 +347,7 @@ $todayBatches = $todayBatches->fetchAll();
             </div>
             <div class="text-end">
               <div class="fw-700 text-danger small"><?= formatMoney($inv['amount_due']) ?></div>
-              <a href="fees/invoices.php?student=<?= urlencode($inv['student_name']) ?>" class="btn btn-xs btn-sm btn-outline-secondary py-0 px-2" style="font-size:.7rem;">View</a>
+              <a href="fees/index.php?period=all&status=overdue&q=<?= urlencode($inv['student_name']) ?>" class="btn btn-xs btn-sm btn-outline-secondary py-0 px-2" style="font-size:.7rem;">View</a>
             </div>
           </div>
         <?php endforeach; ?>

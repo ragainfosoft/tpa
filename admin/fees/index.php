@@ -25,7 +25,7 @@ const FEES_INVOICE_SQL = "
            s.id AS student_id, s.student_ref, CONCAT(s.first_name,' ',s.last_name) AS student_name,
            COALESCE(pp.paid, 0) AS paid,
            CASE WHEN i.status IN ('cancelled','refunded') THEN 0
-                ELSE GREATEST(i.amount_due - COALESCE(pp.paid, 0), 0) END AS balance
+                ELSE GREATEST(i.amount_due - COALESCE(pp.paid, 0) - i.written_off, 0) END AS balance
     FROM invoices i
     JOIN students s ON s.id = i.student_id
     LEFT JOIN (SELECT invoice_id, SUM(amount) AS paid FROM payments WHERE reconciled = 1 GROUP BY invoice_id) pp
@@ -40,7 +40,7 @@ function feesInvoiceFilter(): array {
 
     $status = $_GET['status'] ?? '';
     // Outstanding/Overdue go by the real remaining balance, not just the stored status label
-    $owing = "i.status IN ('unpaid','overdue','partial') AND i.amount_due - COALESCE(pp.paid, 0) > 0";
+    $owing = "i.status IN ('unpaid','overdue','partial') AND i.amount_due - COALESCE(pp.paid, 0) - i.written_off > 0";
     if ($status === 'outstanding') {
         $where[] = $owing;
     } elseif ($status === 'overdue') {
@@ -130,7 +130,7 @@ if (($_GET['ajax'] ?? '') === '1' || ($_GET['export'] ?? '') === 'csv') {
     );
 }
 
-$page_title   = 'Fees Overview';
+$page_title   = 'All Fee Records';
 $page_section = 'fees';
 require_once __DIR__ . '/../includes/header.php';
 
@@ -250,16 +250,21 @@ $centreStats = $centreStmt->fetchAll();
 ?>
 
 <div class="page-header">
-  <h1><i class="bi bi-receipt me-2" style="color:var(--gold);"></i>Fees &amp; Invoices</h1>
+  <h1><i class="bi bi-receipt me-2" style="color:var(--gold);"></i>All Fee Records</h1>
   <div class="d-flex gap-2 flex-wrap align-items-center">
+    <a href="monthly.php" class="btn btn-sm btn-dark"><i class="bi bi-calendar2-check me-1"></i>Monthly Fees</a>
+    <?php if (autoInvoicingEnabled()): ?>
     <?= cronStatusBadge('auto_invoices') ?>
-    <a href="create-invoice.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
+    <a href="create-invoice.php" class="btn btn-sm btn-outline-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
+    <?php endif; ?>
     <a href="record-payment.php" class="btn btn-sm btn-success"><i class="bi bi-cash-stack me-1"></i>Record Payment</a>
     <a href="bank-transactions.php" class="btn btn-sm btn-outline-success position-relative">
       <i class="bi bi-bank me-1"></i>Bank Transactions
       <?php if ($unmatchedBankTx > 0): ?><span class="badge bg-warning text-dark ms-1"><?= $unmatchedBankTx ?></span><?php endif; ?>
     </a>
+    <?php if (autoInvoicingEnabled()): ?>
     <a href="../cron/auto-invoices.php" class="btn btn-sm btn-outline-info" data-confirm="Run automated invoice generation for all active plans?"><i class="bi bi-gear-wide-connected me-1"></i>Run Auto-Gen</a>
+    <?php endif; ?>
   </div>
 </div>
 

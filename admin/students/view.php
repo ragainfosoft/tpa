@@ -90,8 +90,18 @@ $parents->execute([$id]); $parents = $parents->fetchAll();
 $batches  = $db->prepare('SELECT b.name, b.course_type, b.centre, b.day_of_week, b.start_time, b.end_time, bs.joined_date, bs.is_active FROM batch_students bs JOIN batches b ON b.id=bs.batch_id WHERE bs.student_id=? ORDER BY bs.is_active DESC, bs.joined_date DESC');
 $batches->execute([$id]); $batches = $batches->fetchAll();
 
-$invoices = $db->prepare('SELECT * FROM invoices WHERE student_id=? ORDER BY due_date DESC LIMIT 20');
+$invoices = $db->prepare("SELECT i.*, COALESCE(pp.paid,0) AS paid, pp.last_paid, " . FEE_BALANCE_SQL . " AS balance, " . feeStatusSql() . " AS fee_status
+                          FROM invoices i " . FEE_PAID_JOIN . "
+                          WHERE i.student_id = ? ORDER BY i.billing_month DESC, i.due_date DESC LIMIT 24");
 $invoices->execute([$id]); $invoices = $invoices->fetchAll();
+
+$siblingIds = studentSiblings($db)[$id] ?? [];
+$siblingRows = [];
+if ($siblingIds) {
+    $in = implode(',', array_fill(0, count($siblingIds), '?'));
+    $sq = $db->prepare("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name, status FROM students WHERE id IN ($in) ORDER BY student_ref");
+    $sq->execute($siblingIds); $siblingRows = $sq->fetchAll();
+}
 
 $attendance = $db->prepare('SELECT a.*, b.name as batch_name FROM attendance a JOIN batches b ON b.id=a.batch_id WHERE a.student_id=? ORDER BY a.date DESC LIMIT 30');
 $attendance->execute([$id]); $attendance = $attendance->fetchAll();
@@ -290,23 +300,32 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 <!-- ── TAB: FEES ── -->
 <div class="tab-pane profile-tab-pane <?= $tab==='fees'?'active':'' ?>" data-tab="fees">
 <?php
-$totalDue  = array_sum(array_column(array_filter($invoices, fn($i) => $i['status']==='unpaid' || $i['status']==='overdue'), 'amount_due'));
-$totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status']==='paid'), 'amount_due'));
+$totalOwed  = array_sum(array_map(fn($i) => max(0, (float) $i['balance']), $invoices));
+$totalPaid  = array_sum(array_map(fn($i) => (float) $i['paid'], $invoices));
+$lateCount  = count(array_filter($invoices, fn($i) => in_array($i['fee_status'], ['paid_late', 'overdue'], true)));
 ?>
-<div class="row g-3 mb-4">
-  <div class="col-sm-4"><div class="stat-card text-center"><div class="stat-value text-success"><?= formatMoney($totalPaid) ?></div><div class="stat-label">Total Paid</div></div></div>
-  <div class="col-sm-4"><div class="stat-card text-center"><div class="stat-value text-danger"><?= formatMoney($totalDue) ?></div><div class="stat-label">Outstanding</div></div></div>
-  <div class="col-sm-4"><div class="stat-card text-center"><div class="stat-value"><?= count($invoices) ?></div><div class="stat-label">Total Invoices</div></div></div>
+<div class="row g-3 mb-3">
+  <div class="col-sm-3"><div class="stat-card text-center"><div class="stat-value text-success"><?= formatMoney($totalPaid) ?></div><div class="stat-label">Received</div></div></div>
+  <div class="col-sm-3"><div class="stat-card text-center"><div class="stat-value text-danger"><?= formatMoney($totalOwed) ?></div><div class="stat-label">Still owed</div></div></div>
+  <div class="col-sm-3"><div class="stat-card text-center"><div class="stat-value <?= $lateCount ? 'text-warning-emphasis' : '' ?>"><?= $lateCount ?></div><div class="stat-label">Months late / overdue</div></div></div>
+  <div class="col-sm-3"><div class="stat-card text-center"><div class="stat-value text-primary"><?= formatMoney($student['credit_balance'] ?? 0) ?></div><div class="stat-label">Credit balance</div></div></div>
 </div>
-<div class="d-flex gap-2 mb-3 align-items-center justify-content-between">
-  <div class="d-flex gap-2">
-    <a href="../fees/create-invoice.php" class="btn btn-sm btn-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
-    <button class="btn btn-sm btn-outline-primary" data-js-modal-target="#recurringModal"><i class="bi bi-arrow-repeat me-1"></i>Setup Recurring</button>
+<?php if ($siblingRows): ?>
+  <div class="alert alert-info py-2 small mb-3"><i class="bi bi-people-fill me-1"></i>Siblings (same parent contact):
+    <?php foreach ($siblingRows as $sb): ?>
+      <a href="view.php?id=<?= (int) $sb['id'] ?>" class="badge bg-white text-dark border text-decoration-none ms-1"><?= h($sb['student_ref'] . ' — ' . $sb['name']) ?></a>
+    <?php endforeach; ?>
   </div>
+<?php endif; ?>
+<div class="d-flex gap-2 mb-3 align-items-center">
+  <a href="../fees/monthly.php" class="btn btn-sm btn-dark"><i class="bi bi-calendar2-check me-1"></i>Monthly Fees</a>
+  <?php if (autoInvoicingEnabled()): ?>
+    <a href="../fees/create-invoice.php" class="btn btn-sm btn-outline-dark"><i class="bi bi-plus-lg me-1"></i>Create Invoice</a>
+    <button class="btn btn-sm btn-outline-primary" data-js-modal-target="#recurringModal"><i class="bi bi-arrow-repeat me-1"></i>Setup Recurring</button>
+  <?php endif; ?>
 </div>
 
-<!-- Active Recurring Plans -->
-<?php if (!empty($schedules)): ?>
+<?php if (autoInvoicingEnabled() && !empty($schedules)): ?>
   <div class="stat-card mb-4 border-primary border-start border-4 py-2">
     <h6 class="fw-700 mb-2 small text-primary text-uppercase">Active Recurring Plan</h6>
     <?php foreach ($schedules as $sch): ?>
@@ -324,30 +343,32 @@ $totalPaid = array_sum(array_column(array_filter($invoices, fn($i) => $i['status
   </div>
 <?php endif; ?>
 <div class="tpa-table table-responsive">
-  <table class="table table-hover mb-0">
-    <thead><tr><th>Invoice #</th><th>Period</th><th>Amount</th><th>Due Date</th><th>Status</th><th></th></tr></thead>
+  <table class="table table-hover mb-0 align-middle">
+    <thead><tr><th>Month</th><th>Expected</th><th>Received</th><th>Difference</th><th>Paid on</th><th>Status</th><th></th></tr></thead>
     <tbody>
-      <?php foreach ($invoices as $inv): ?>
+      <?php foreach ($invoices as $inv): $bal = (float) $inv['balance']; ?>
         <tr>
-          <td class="fw-700 small"><?= h($inv['invoice_number']) ?></td>
-          <td class="small"><?= h($inv['period_label'] ?? '—') ?></td>
+          <td class="fw-600 small text-nowrap"><a href="../fees/monthly.php?m=<?= h(substr((string) $inv['billing_month'], 0, 7)) ?>" class="text-decoration-none"><?= h($inv['billing_month'] ? date('M Y', strtotime($inv['billing_month'])) : ($inv['period_label'] ?: $inv['invoice_number'])) ?></a></td>
           <td class="fw-700"><?= formatMoney($inv['amount_due']) ?></td>
-          <td class="small <?= $inv['status']==='overdue'?'text-danger fw-700':'' ?>"><?= formatDate($inv['due_date']) ?></td>
-          <td><?= invoiceStatusBadge($inv['status']) ?></td>
-          <td class="text-nowrap">
-            <a href="../fees/record-payment.php?invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;">Pay</a>
-            <?php if (!in_array($inv['status'], ['paid', 'partial'], true)): ?>
+          <td><?= (float) $inv['paid'] > 0 ? '<span class="text-success">' . formatMoney($inv['paid']) . '</span>' : '<span class="text-muted">—</span>' ?>
+            <?php if ((float) $inv['written_off'] > 0): ?><div class="small text-muted" title="<?= h($inv['writeoff_note'] ?? '') ?>">+ <?= formatMoney($inv['written_off']) ?> written off</div><?php endif; ?></td>
+          <td class="small"><?= $bal > 0.005 ? '<span class="text-danger fw-700">' . formatMoney($bal) . ' pending</span>' : ($bal < -0.005 ? '<span class="text-primary">' . formatMoney(-$bal) . ' over</span>' : '<span class="text-success">£0.00</span>') ?></td>
+          <td class="small text-nowrap"><?= $inv['last_paid'] ? formatDate($inv['last_paid']) : '<span class="text-muted">—</span>' ?></td>
+          <td><?= feeStatusBadge($inv['fee_status']) ?></td>
+          <td class="text-nowrap text-end">
+            <?php if ($bal > 0.005): ?><a href="../fees/record-payment.php?invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-success py-0 px-2" style="font-size:.75rem;">Pay</a><?php endif; ?>
+            <?php if ((float) $inv['paid'] <= 0 && !in_array($inv['status'], ['paid', 'partial'], true)): ?>
               <form method="POST" action="../fees/delete-invoice.php" class="d-inline m-0">
                 <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                 <input type="hidden" name="id" value="<?= (int) $inv['id'] ?>">
                 <input type="hidden" name="redirect" value="../students/view.php?id=<?= (int) $id ?>">
-                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" style="font-size:.75rem;" title="Delete invoice" data-confirm="Delete invoice <?= h($inv['invoice_number']) ?>? This cannot be undone."><i class="bi bi-trash"></i></button>
+                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" style="font-size:.75rem;" title="Remove this month's fee" data-confirm="Remove the <?= h($inv['period_label'] ?: $inv['invoice_number']) ?> fee? This cannot be undone."><i class="bi bi-trash"></i></button>
               </form>
             <?php endif; ?>
           </td>
         </tr>
       <?php endforeach; ?>
-      <?php if (empty($invoices)): ?><tr><td colspan="6" class="text-center text-muted py-4">No invoices yet.</td></tr><?php endif; ?>
+      <?php if (empty($invoices)): ?><tr><td colspan="7" class="text-center text-muted py-4">No monthly fees recorded yet — enter them on <a href="../fees/monthly.php">Monthly Fees</a>.</td></tr><?php endif; ?>
     </tbody>
   </table>
 </div>

@@ -240,3 +240,6 @@ function waLink(string $number, string $message = ''): string {
     $encoded = urlencode($message);
     return 'https://wa.me/' . $number . ($message ? '?text=' . $encoded : '');
 }
+
+// ── Monthly fee reconciliation ──────────────────────
+require_once __DIR__ . '/fees.php';

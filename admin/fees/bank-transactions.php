@@ -28,6 +28,168 @@ try {
     exit;
 }
 
+// ── Who does this transfer belong to? ──
+// Students named directly (every TPA ref in the description, the sync job's
+// suggestion, remembered payer names) plus their siblings — one parent often
+// pays for 2–3 children in a single transfer.
+function bankTxGuessStudents(PDO $db, array $tx): array {
+    static $students = null, $byNum = null, $maps = null;
+    if ($students === null) {
+        $students = [];
+        $byNum = [];
+        foreach ($db->query("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name, status FROM students ORDER BY student_ref") as $s) {
+            $students[(int) $s['id']] = $s;
+            if (preg_match('/(\d+)$/', $s['student_ref'], $m) && ($s['status'] === 'active' || !isset($byNum[(int) $m[1]]))) {
+                $byNum[(int) $m[1]] = (int) $s['id'];
+            }
+        }
+        $maps = $db->query('SELECT payer_pattern, student_id FROM bank_payer_mappings')->fetchAll();
+    }
+    $desc = (string) ($tx['description'] ?? '');
+    $ids = [];
+    if (preg_match_all('/(?:^|[^a-zA-Z0-9]|id)TPA[\s-]*(\d+)/i', $desc, $mm)) {
+        foreach ($mm[1] as $num) if (isset($byNum[(int) $num])) $ids[] = $byNum[(int) $num];
+    }
+    if (!empty($tx['suggested_student_id'])) $ids[] = (int) $tx['suggested_student_id'];
+    foreach ($maps as $mp) {
+        if ($mp['payer_pattern'] !== '' && stripos($desc, $mp['payer_pattern']) !== false) $ids[] = (int) $mp['student_id'];
+    }
+    $ids = array_values(array_unique(array_filter($ids, fn($i) => isset($students[$i]))));
+    $siblings = studentSiblings($db);
+    $all = $ids;
+    foreach ($ids as $i) foreach ($siblings[$i] ?? [] as $sib) $all[] = $sib;
+    return [
+        'direct' => array_map(fn($i) => $students[$i], $ids),
+        'all'    => array_values(array_unique($all)),
+    ];
+}
+
+// "TPA-0133 · Nov 2026 · £80" badges for a matched transaction
+function bankTxSplitHtml(PDO $db, array $tx): string {
+    $q = $db->prepare("SELECT p.amount, s.student_ref, i.billing_month, i.period_label FROM payments p
+                       JOIN invoices i ON i.id = p.invoice_id JOIN students s ON s.id = p.student_id
+                       WHERE p.bank_transaction_id = ? ORDER BY s.student_ref, i.billing_month");
+    $q->execute([$tx['id']]);
+    $parts = [];
+    $sum = 0;
+    foreach ($q->fetchAll() as $p) {
+        $label = $p['billing_month'] ? date('M Y', strtotime($p['billing_month'])) : ($p['period_label'] ?: '');
+        $parts[] = '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle me-1 mb-1">' . h($p['student_ref']) . ' · ' . h($label) . ' · ' . formatMoney($p['amount']) . '</span>';
+        $sum += (float) $p['amount'];
+    }
+    if (!$parts) {
+        return !empty($tx['matched_invoice_number'])
+            ? '<span class="badge bg-success">' . h($tx['matched_invoice_number']) . '</span>'
+            : '<span class="badge bg-secondary">Credit</span>';
+    }
+    $credit = round((float) $tx['amount'] - $sum, 2);
+    if ($credit > 0.005) $parts[] = '<span class="badge bg-info-subtle text-info-emphasis border me-1">' . formatMoney($credit) . ' credit</span>';
+    return implode('', $parts);
+}
+
+// ── Allocation editor (modal body) ──
+if (isset($_GET['alloc'])) {
+    $txQ = $db->prepare("SELECT bt.*, si.student_id AS suggested_student_id FROM bank_transactions bt
+                         LEFT JOIN invoices si ON si.id = bt.suggested_invoice_id WHERE bt.id = ? AND bt.status = 'unmatched'");
+    $txQ->execute([(int) $_GET['alloc']]);
+    $tx = $txQ->fetch();
+    if (!$tx) { echo '<div class="alert alert-warning m-0">This transaction has already been matched or ignored.</div>'; exit; }
+
+    $guess = bankTxGuessStudents($db, $tx);
+    $ids = $guess['all'];
+    foreach (explode(',', (string) ($_GET['students'] ?? '')) as $extra) if ((int) $extra) $ids[] = (int) $extra;
+    $ids = array_values(array_unique($ids));
+    $months = openFeeMonths($db, $ids);
+
+    $stu = [];
+    if ($ids) {
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $sq = $db->prepare("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name FROM students WHERE id IN ($in) ORDER BY student_ref");
+        $sq->execute($ids);
+        foreach ($sq->fetchAll() as $s) $stu[(int) $s['id']] = $s;
+    }
+    $withOpen = array_unique(array_map(fn($m) => (int) $m['student_id'], $months));
+    $allActive = $db->query("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name FROM students WHERE status = 'active' ORDER BY student_ref")->fetchAll();
+
+    $remaining = round((float) $tx['amount'], 2);
+    $payerName = trim(explode('//', (string) ($tx['description'] ?? ''))[0]);
+    $directIds = array_map(fn($s) => (int) $s['id'], $guess['direct']);
+    ?>
+    <form id="allocForm" data-no-ajax="1" data-amount="<?= h($tx['amount']) ?>" data-students="<?= h(implode(',', $ids)) ?>">
+      <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+      <input type="hidden" name="tx_id" value="<?= (int) $tx['id'] ?>">
+      <input type="hidden" name="action" value="allocate">
+      <div class="p-3 rounded mb-3" style="background:#f6f8fb;">
+        <div class="d-flex justify-content-between flex-wrap gap-2">
+          <div><div class="small text-muted"><?= formatDate($tx['dated_on']) ?></div><div class="fw-600"><?= h($tx['description'] ?? '') ?></div></div>
+          <div class="text-end"><div class="small text-muted">Transfer</div><div class="fs-5 fw-700 text-success"><?= formatMoney($tx['amount']) ?></div></div>
+        </div>
+      </div>
+
+      <?php if (!$months): ?>
+        <div class="alert alert-light border small">No unpaid months found<?= $stu ? ' for ' . h(implode(', ', array_map(fn($s) => $s['student_ref'], $stu))) : '' ?>.
+          Add a student below, enter their expected fee on <a href="monthly.php" target="_blank">Monthly Fees</a> first, or keep the money as credit.</div>
+      <?php else: ?>
+      <div class="small text-muted mb-1">Tick the months this transfer pays for and adjust amounts. Oldest months are filled first.</div>
+      <table class="table table-sm align-middle mb-2" style="font-size:.86rem;">
+        <thead class="table-light"><tr><th style="width:30px;"></th><th>Student</th><th>Month</th><th class="text-end">Expected</th><th class="text-end">Still owed</th><th style="width:130px;">Pay now</th></tr></thead>
+        <tbody>
+        <?php foreach ($months as $m):
+            $bal = round((float) $m['balance'], 2);
+            $pre = min($bal, max(0, $remaining)); $remaining = round($remaining - $pre, 2); ?>
+          <tr>
+            <td><input type="checkbox" class="form-check-input js-alloc-check" <?= $pre > 0 ? 'checked' : '' ?>></td>
+            <td class="text-nowrap"><span class="badge bg-light text-dark border"><?= h($m['student_ref']) ?></span> <?= h($m['student_name']) ?>
+              <?php if (!in_array((int) $m['student_id'], $directIds, true) && $directIds): ?><span class="badge bg-info-subtle text-info-emphasis">sibling</span><?php endif; ?></td>
+            <td class="text-nowrap"><?= h($m['billing_month'] ? date('M Y', strtotime($m['billing_month'])) : ($m['period_label'] ?: $m['invoice_number'])) ?></td>
+            <td class="text-end"><?= formatMoney($m['amount_due']) ?></td>
+            <td class="text-end fw-600 text-danger"><?= formatMoney($bal) ?></td>
+            <td><div class="input-group input-group-sm"><span class="input-group-text px-2">£</span>
+              <input type="number" step="0.01" min="0" max="<?= $bal ?>" class="form-control js-alloc-amt" name="alloc[<?= (int) $m['id'] ?>]" data-balance="<?= $bal ?>" value="<?= $pre > 0 ? number_format($pre, 2, '.', '') : '' ?>"></div></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table>
+      <?php endif; ?>
+
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+        <label class="small fw-600 mb-0">Add another student:</label>
+        <select class="form-select form-select-sm js-alloc-add" style="max-width:280px;">
+          <option value="">Choose…</option>
+          <?php foreach ($allActive as $s): if (isset($stu[(int) $s['id']])) continue; ?>
+            <option value="<?= (int) $s['id'] ?>"><?= h($s['student_ref'] . ' — ' . $s['name']) ?></option>
+          <?php endforeach; ?>
+        </select>
+        <?php foreach ($stu as $sid => $s): if (in_array($sid, $withOpen, true)) continue; ?>
+          <span class="badge bg-light text-muted border" title="No unpaid months"><?= h($s['student_ref']) ?>: nothing owed</span>
+        <?php endforeach; ?>
+      </div>
+
+      <div class="border rounded p-3 mb-3">
+        <div class="d-flex justify-content-between small"><span>Allocated to months</span><strong class="js-alloc-total">£0.00</strong></div>
+        <div class="d-flex justify-content-between small"><span>Transfer amount</span><strong><?= formatMoney($tx['amount']) ?></strong></div>
+        <div class="js-alloc-left-row d-flex justify-content-between align-items-center small mt-2 pt-2 border-top flex-wrap gap-2">
+          <span class="js-alloc-left-label">Left over</span>
+          <span class="d-flex align-items-center gap-2">
+            <strong class="js-alloc-left">£0.00</strong>
+            <select name="credit_student_id" class="form-select form-select-sm js-credit-student" style="max-width:240px;">
+              <option value="">Keep as credit for…</option>
+              <?php foreach ($stu ?: [] as $sid => $s): ?><option value="<?= $sid ?>" <?= $sid === ($directIds[0] ?? 0) ? 'selected' : '' ?>><?= h($s['student_ref'] . ' — ' . $s['name']) ?></option><?php endforeach; ?>
+            </select>
+          </span>
+        </div>
+      </div>
+
+      <div class="small d-flex align-items-center gap-2 flex-wrap">
+        <input type="checkbox" name="remember_payer" value="1" id="allocRemember" class="form-check-input mt-0" <?= !$directIds ? 'checked' : '' ?>>
+        <label for="allocRemember" class="form-check-label">Remember payer so future transfers are suggested automatically:</label>
+        <input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:200px;" value="<?= h($payerName) ?>">
+      </div>
+    </form>
+    <?php
+    exit;
+}
+
 // ── Date range filter — shared by the summary cards, every tab, and the AJAX table ──
 function bankTxDateRange(): array {
     $range = $_GET['range'] ?? 'month';
@@ -82,8 +244,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
 
             if ($filter === 'money_out') {
                 $matchCell = '<span class="text-muted small">Money out — no action needed</span>';
-            } elseif ($filter === 'matched' && $r['matched_invoice_number']) {
-                $matchCell = '<span class="badge bg-success">' . h($r['matched_invoice_number']) . '</span>';
+            } elseif ($filter === 'matched') {
+                $matchCell = bankTxSplitHtml($db, $r);
             } elseif ($r['suggested_invoice_id']) {
                 $matchCell = '<span class="badge bg-info text-dark">' . h($r['suggested_invoice_number']) . '</span>'
                     . '<span class="text-muted small d-block">' . h($r['suggested_student_name']) . ' — ' . formatMoney($r['suggested_amount_due']) . ' (' . h($r['match_confidence'] ?? '') . ')</span>';
@@ -100,79 +262,19 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
             ];
 
             if ($filter === 'unmatched') {
-                static $allStudents = null;
-                static $studentsByRefNum = null;
-                if ($allStudents === null) {
-                    $allStudents = $db->query("
-                        SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name
-                        FROM students WHERE status = 'active' ORDER BY student_ref ASC
-                    ")->fetchAll();
-                    $studentsByRefNum = [];
-                    foreach ($allStudents as $s) {
-                        $refNum = (int) preg_replace('/\D/', '', $s['student_ref']);
-                        $studentsByRefNum[$refNum] = $s['id'];
-                    }
+                $guess = bankTxGuessStudents($db, $r);
+                $hint = '';
+                if ($guess['direct']) {
+                    $hint = '<div class="small text-muted mt-1"><i class="bi bi-person-check me-1"></i>' . h(implode(', ', array_map(fn($s) => $s['student_ref'], $guess['direct'])))
+                          . (count($guess['all']) > count($guess['direct']) ? ' <span class="text-info">+ siblings</span>' : '') . '</div>';
                 }
-                static $openInvoices = null;
-                if ($openInvoices === null) {
-                    $openInvoices = $db->query("
-                        SELECT i.id, i.invoice_number, i.amount_due, i.student_id
-                        FROM invoices i
-                        WHERE i.status IN ('unpaid','overdue','partial')
-                        ORDER BY i.due_date ASC
-                    ")->fetchAll();
-                }
-
-                $guessedStudentId = $r['suggested_student_id'] ?: null;
-                if (!$guessedStudentId) {
-                    // The sync job only sets suggested_student_id when it found an open
-                    // invoice to attach to. Here we also need a guess when there's no
-                    // open invoice at all, so extract the TPA ref straight from the
-                    // description and look it up by student_ref number directly.
-                    if (preg_match('/(?:^|[^a-zA-Z0-9]|id)TPA[\s-]*(\d+)/i', (string) ($r['description'] ?? ''), $m)) {
-                        $refNum = (int) $m[1];
-                        if (isset($studentsByRefNum[$refNum])) $guessedStudentId = $studentsByRefNum[$refNum];
-                    }
-                }
-
-                $studentOptions = '<option value="">Select student…</option>';
-                foreach ($allStudents as $s) {
-                    $sel = $guessedStudentId && (int) $s['id'] === (int) $guessedStudentId ? 'selected' : '';
-                    $studentOptions .= '<option value="' . $s['id'] . '" ' . $sel . '>' . h($s['student_ref']) . ' — ' . h($s['name']) . '</option>';
-                }
-
-                $invoiceOptions = '<option value="">Select invoice…</option>';
-                foreach ($openInvoices as $inv) {
-                    $belongsToGuessed = $guessedStudentId && (int) $inv['student_id'] === (int) $guessedStudentId;
-                    $sel       = $inv['id'] == $r['suggested_invoice_id'] ? 'selected' : '';
-                    $isVisible = $belongsToGuessed;
-                    $hiddenAttrs = $isVisible ? '' : 'hidden style="display:none"';
-                    $invoiceOptions .= '<option value="' . $inv['id'] . '" data-student="' . $inv['student_id'] . '" ' . $sel . ' ' . $hiddenAttrs . '>'
-                        . h($inv['invoice_number']) . ' — ' . formatMoney($inv['amount_due']) . '</option>';
-                }
-
-                // "Remember payer" defaults to just the payer's name — the first
-                // segment of the bank description, before the first "//" — so a
-                // future transfer matches on name alone even if the description's
-                // other segments (child name, month, etc.) vary between payments.
-                $payerName = trim(explode('//', (string) ($r['description'] ?? ''))[0]);
-
-                $rememberBlock = '';
-                if (!$r['suggested_invoice_id'] || !in_array($r['match_confidence'], ['reference', 'student_ref'], true)) {
-                    $rememberBlock = '<span class="small text-muted d-flex align-items-center gap-1 w-100 mt-1" title="Save this payer\'s name so future transfers match automatically without a reference">'
-                        . '<input type="checkbox" name="remember_payer" value="1" id="remember-' . (int) $r['id'] . '" class="form-check-input mt-0">'
-                        . '<label for="remember-' . (int) $r['id'] . '" class="form-check-label mb-0">Remember payer</label>'
-                        . '<input type="text" name="payer_pattern" class="form-control form-control-sm" style="width:160px;" placeholder="payer name" value="' . h($payerName) . '"></span>';
-                }
-                $row[] = '<form method="POST" class="d-flex gap-1 align-items-center flex-wrap" data-no-ajax="1">'
+                $row[] = '<div class="d-flex gap-1 align-items-start flex-wrap">'
+                    . '<button type="button" class="btn btn-sm btn-success py-0 js-alloc" data-tx="' . (int) $r['id'] . '" style="font-size:.78rem;"><i class="bi bi-diagram-3 me-1"></i>Match</button>'
+                    . '<form method="POST" class="d-inline" data-no-ajax="1">'
                     . '<input type="hidden" name="csrf_token" value="' . h(csrfToken()) . '">'
                     . '<input type="hidden" name="tx_id" value="' . (int) $r['id'] . '">'
-                    . '<select name="student_id" class="form-select form-select-sm js-bank-student-select" style="width:auto;max-width:200px;">' . $studentOptions . '</select>'
-                    . '<select name="invoice_id" class="form-select form-select-sm js-bank-invoice-select" style="width:auto;max-width:200px;">' . $invoiceOptions . '</select>'
-                    . $rememberBlock
-                    . '<button type="submit" name="action" value="confirm_match" class="btn btn-sm btn-success py-0" style="font-size:.75rem;">Mark Paid</button>'
-                    . '<button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.75rem;" data-confirm="Ignore this transaction? It won\'t be suggested again.">Ignore</button>'
-                    . '</form>';
+                    . '<button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.78rem;" data-confirm="Ignore this transaction? It won\'t be suggested again.">Ignore</button>'
+                    . '</form></div>' . $hint;
             }
 
             return $row;
@@ -190,47 +292,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $tx->execute([$txId]); $tx = $tx->fetch();
 
     if ($tx) {
-        if ($action === 'confirm_match') {
-            $invoiceId = (int) ($_POST['invoice_id'] ?? 0);
-            $inv = $db->prepare('SELECT * FROM invoices WHERE id = ?');
-            $inv->execute([$invoiceId]); $inv = $inv->fetch();
+        if ($action === 'allocate') {
+            $isAjax = ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest';
+            $fail = function (string $msg) use ($isAjax) {
+                if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => false, 'error' => $msg]); exit; }
+                setFlash('danger', $msg); header('Location: bank-transactions.php?' . http_build_query($_GET)); exit;
+            };
+            $txAmount = round((float) $tx['amount'], 2);
+            $allocs = [];
+            $total = 0.0;
+            $balStmt = $db->prepare('SELECT i.id, i.student_id, ' . FEE_BALANCE_SQL . ' AS balance FROM invoices i ' . FEE_PAID_JOIN . ' WHERE i.id = ?');
+            foreach ((array) ($_POST['alloc'] ?? []) as $invId => $amt) {
+                $amt = round((float) $amt, 2);
+                if ($amt <= 0) continue;
+                $balStmt->execute([(int) $invId]);
+                $b = $balStmt->fetch();
+                if (!$b) $fail('One of the selected months no longer exists — reload and try again.');
+                if ($amt > (float) $b['balance'] + 0.005) $fail('An amount is more than that month\'s balance — put the extra into credit instead.');
+                $allocs[] = [(int) $invId, $amt, (int) $b['student_id']];
+                $total += $amt;
+            }
+            $credit = round($txAmount - $total, 2);
+            if ($credit < -0.005) $fail('Allocated £' . number_format($total, 2) . ' is more than the transfer (£' . number_format($txAmount, 2) . ').');
+            $creditStudent = (int) ($_POST['credit_student_id'] ?? 0);
+            if ($credit > 0.005 && !$creditStudent) $fail('£' . number_format($credit, 2) . ' is unallocated — choose which student keeps it as credit, or allocate it to a month.');
+            if (!$allocs && $credit <= 0.005) $fail('Nothing allocated.');
 
-            if ($inv) {
-                $db->prepare('INSERT INTO payments (invoice_id, student_id, amount, payment_date, method, reference, gateway_status, notes, recorded_by, reconciled)
-                              VALUES (?,?,?,?,"bacs",?,"succeeded",?,?,1)')
-                   ->execute([
-                       $inv['id'], $inv['student_id'], $tx['amount'], $tx['dated_on'],
-                       null, 'Matched to FreeAgent bank feed: ' . $tx['description'],
-                       currentUserId(),
-                   ]);
-                $paymentId = (int) $db->lastInsertId();
-
-                $paidStmt = $db->prepare('SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id = ? AND reconciled = 1');
-                $paidStmt->execute([$inv['id']]);
-                $totalPaid = (float) $paidStmt->fetchColumn();
-                $newStatus = $totalPaid >= (float) $inv['amount_due'] ? 'paid' : 'partial';
-                $db->prepare('UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $inv['id']]);
-
+            try {
+                $db->beginTransaction();
+                $paymentIds = applyFeeAllocations($db, array_map(fn($a) => [$a[0], $a[1]], $allocs), $tx['dated_on'], 'bacs', $txId,
+                    'Bank transfer: ' . ($tx['description'] ?? ''), currentUserId() ?: null, max(0, $credit), $creditStudent ?: null);
                 $db->prepare('UPDATE bank_transactions SET status = "matched", matched_invoice_id = ?, matched_payment_id = ?, matched_by = ?, matched_at = NOW() WHERE id = ?')
-                   ->execute([$inv['id'], $paymentId, currentUserId(), $txId]);
-
-                logActivity('bank_tx_matched', "Matched bank transaction #{$txId} (£{$tx['amount']}) to invoice {$inv['invoice_number']}");
+                   ->execute([$allocs[0][0] ?? null, $paymentIds[0] ?? null, currentUserId() ?: null, $txId]);
 
                 if (!empty($_POST['remember_payer'])) {
                     $pattern = trim((string) ($_POST['payer_pattern'] ?? ''));
-                    if ($pattern !== '') {
+                    $rememberStudent = $allocs[0][2] ?? $creditStudent;
+                    if ($pattern !== '' && $rememberStudent) {
                         $db->prepare('INSERT INTO bank_payer_mappings (payer_pattern, student_id, created_by, last_used_at)
                                       VALUES (?,?,?,NOW())
                                       ON DUPLICATE KEY UPDATE student_id = VALUES(student_id), hit_count = hit_count + 1, last_used_at = NOW()')
-                           ->execute([$pattern, $inv['student_id'], currentUserId()]);
-                        logActivity('bank_payer_remembered', "Remembered payer pattern \"{$pattern}\" → student #{$inv['student_id']}");
+                           ->execute([$pattern, $rememberStudent, currentUserId() ?: null]);
                     }
                 }
-
-                setFlash('success', 'Matched and invoice updated to ' . ucfirst($newStatus) . '.');
-            } else {
-                setFlash('danger', 'Select an invoice to match against.');
+                $db->commit();
+            } catch (Throwable $e) {
+                if ($db->inTransaction()) $db->rollBack();
+                $fail('Could not save: ' . $e->getMessage());
             }
+            $msg = 'Matched £' . number_format($txAmount, 2) . ' across ' . count($allocs) . ' month' . (count($allocs) === 1 ? '' : 's')
+                 . ($credit > 0.005 ? ' (£' . number_format($credit, 2) . ' kept as credit)' : '') . '.';
+            logActivity('bank_tx_matched', "Bank transaction #{$txId}: {$msg}");
+            if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true, 'message' => $msg]); exit; }
+            setFlash('success', $msg);
         } elseif ($action === 'ignore') {
             $db->prepare('UPDATE bank_transactions SET status = "ignored", matched_by = ?, matched_at = NOW() WHERE id = ?')
                ->execute([currentUserId(), $txId]);
@@ -286,7 +400,7 @@ require_once __DIR__ . '/../includes/header.php';
 
 <div class="page-header">
   <h1><i class="bi bi-bank me-2" style="color:var(--gold);"></i>Bank Transactions</h1>
-  <a href="index.php" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Fees</a>
+  <a href="monthly.php" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Monthly Fees</a>
 </div>
 
 <?php if (!$connected): ?>
@@ -398,6 +512,21 @@ require_once __DIR__ . '/../includes/header.php';
   </table>
 </div>
 
+<!-- Allocation modal: split one transfer across siblings / months -->
+<div class="modal fade" id="allocModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title"><i class="bi bi-diagram-3 me-2"></i>Match bank payment</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body" id="allocBody"></div>
+      <div class="modal-footer">
+        <span class="small text-danger me-auto js-alloc-error"></span>
+        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-success js-alloc-save"><i class="bi bi-check-lg me-1"></i>Save match</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <?php
 $extra_js = <<<'JS'
 <script>
@@ -424,25 +553,92 @@ function applyBankTxFilters() {
   window.location.search = params.toString();
 }
 
-// Student → Invoice cascade on the "Needs Review" tab. Every invoice option
-// across every row already carries data-student; picking a student just
-// shows that student's invoices and hides the rest (both the `hidden`
-// attribute and an inline display:none, for broad browser support).
-document.addEventListener('change', e => {
-  const sel = e.target.closest('.js-bank-student-select');
-  if (!sel) return;
-  const form = sel.closest('form');
-  const invSel = form.querySelector('.js-bank-invoice-select');
-  if (!invSel) return;
-  const studentId = sel.value;
-  [...invSel.options].forEach(opt => {
-    if (!opt.value) return; // keep the placeholder option as-is
-    const show = studentId !== '' && opt.dataset.student === studentId;
-    opt.hidden = !show;
-    opt.style.display = show ? '' : 'none';
+// ── Allocation editor ──
+(function () {
+  const modalEl = document.getElementById('allocModal');
+  const body = document.getElementById('allocBody');
+  const saveBtn = modalEl.querySelector('.js-alloc-save');
+  const errEl = modalEl.querySelector('.js-alloc-error');
+  let currentTx = null;
+  const money = v => '£' + (Math.round(v * 100) / 100).toFixed(2);
+
+  const load = (txId, students) => {
+    currentTx = txId;
+    body.innerHTML = '<div class="text-center py-5"><div class="spinner-border" style="color:var(--navy);"></div></div>';
+    const q = new URLSearchParams({ alloc: txId });
+    if (students) q.set('students', students);
+    fetch('bank-transactions.php?' + q).then(r => r.text()).then(html => { body.innerHTML = html; recalc(); });
+  };
+
+  const recalc = () => {
+    const form = document.getElementById('allocForm');
+    if (!form) { saveBtn.disabled = true; return; }
+    const amount = parseFloat(form.dataset.amount);
+    let total = 0, over = false;
+    form.querySelectorAll('.js-alloc-amt').forEach(i => {
+      const v = parseFloat(i.value) || 0;
+      if (v > parseFloat(i.dataset.balance) + 0.005) over = true;
+      total += v;
+    });
+    const left = Math.round((amount - total) * 100) / 100;
+    form.querySelector('.js-alloc-total').textContent = money(total);
+    form.querySelector('.js-alloc-left').textContent = money(Math.abs(left));
+    form.querySelector('.js-alloc-left-label').textContent = left < 0 ? 'Over-allocated by' : 'Left over → credit';
+    const creditSel = form.querySelector('.js-credit-student');
+    creditSel.style.display = left > 0.005 ? '' : 'none';
+    let err = '';
+    if (over) err = 'An amount is more than that month owes — reduce it; the extra goes to credit.';
+    else if (left < -0.005) err = 'Allocated more than the transfer amount.';
+    else if (left > 0.005 && !creditSel.value) err = 'Choose who keeps the ' + money(left) + ' left over, or allocate it to a month.';
+    else if (total <= 0 && left <= 0.005) err = 'Nothing allocated.';
+    errEl.textContent = err;
+    saveBtn.disabled = !!err;
+  };
+
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.js-alloc');
+    if (!b) return;
+    errEl.textContent = '';
+    load(b.dataset.tx, '');
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
   });
-  invSel.value = '';
-});
+
+  body.addEventListener('input', e => { if (e.target.classList.contains('js-alloc-amt')) {
+    e.target.closest('tr').querySelector('.js-alloc-check').checked = (parseFloat(e.target.value) || 0) > 0;
+    recalc();
+  }});
+  body.addEventListener('change', e => {
+    const form = document.getElementById('allocForm');
+    if (e.target.classList.contains('js-alloc-check')) {
+      const amt = e.target.closest('tr').querySelector('.js-alloc-amt');
+      if (!e.target.checked) { amt.value = ''; }
+      else {
+        let used = 0;
+        form.querySelectorAll('.js-alloc-amt').forEach(i => { if (i !== amt) used += parseFloat(i.value) || 0; });
+        const left = Math.max(0, parseFloat(form.dataset.amount) - used);
+        amt.value = Math.min(parseFloat(amt.dataset.balance), left).toFixed(2);
+      }
+      recalc();
+    } else if (e.target.classList.contains('js-alloc-add') && e.target.value) {
+      load(currentTx, [form.dataset.students, e.target.value].filter(Boolean).join(','));
+    } else if (e.target.classList.contains('js-credit-student')) {
+      recalc();
+    }
+  });
+
+  saveBtn.addEventListener('click', () => {
+    const form = document.getElementById('allocForm');
+    if (!form) return;
+    saveBtn.disabled = true;
+    fetch('bank-transactions.php', { method: 'POST', body: new FormData(form), headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(r => r.json()).then(res => {
+        if (!res.ok) { errEl.textContent = res.error || 'Could not save'; saveBtn.disabled = false; return; }
+        bootstrap.Modal.getInstance(modalEl).hide();
+        if (window.showToast) showToast(res.message, 'success');
+        $('.dt-table-ajax').DataTable().ajax.reload(null, false);
+      }).catch(() => { errEl.textContent = 'Could not save — please try again.'; saveBtn.disabled = false; });
+  });
+})();
 </script>
 JS;
 require_once __DIR__ . '/../includes/footer.php';
