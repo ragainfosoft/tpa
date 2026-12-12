@@ -111,14 +111,23 @@ $todayBatches = $db->prepare("SELECT b.*, u.name as teacher_name,
 $todayBatches->execute([$dayName]);
 $todayBatches = $todayBatches->fetchAll();
 
-// ── Last month's fee collection (fees are worked out at month end) ──
-$feeMonth = date('Y-m-01', strtotime('first day of last month'));
-$fs = $db->prepare("SELECT fee_status, COUNT(*) n, SUM(amount_due) expected, SUM(paid) received, SUM(GREATEST(balance,0)) owed FROM (
-        SELECT i.amount_due, COALESCE(pp.paid,0) AS paid, " . FEE_BALANCE_SQL . " AS balance, " . feeStatusSql() . " AS fee_status
-        FROM invoices i " . FEE_PAID_JOIN . " WHERE i.billing_month = ? AND i.status NOT IN ('cancelled','refunded')) t GROUP BY fee_status");
+// ── This month's fee collection (fees are paid in advance) — every active student ──
+$feeMonth = date('Y-m-01');
+$fs = $db->prepare("SELECT fee_status, COUNT(*) n, SUM(amount_due) expected, SUM(paid) received, SUM(GREATEST(COALESCE(balance,0),0)) owed FROM (
+        SELECT i.amount_due, COALESCE(pp.paid,0) AS paid, CASE WHEN i.id IS NULL THEN NULL ELSE " . FEE_BALANCE_SQL . " END AS balance,
+               " . feeStatusSql("'" . $feeMonth . "'") . " AS fee_status
+        FROM students s
+        LEFT JOIN invoices i ON i.student_id = s.id AND i.billing_month = ? AND i.status NOT IN ('cancelled','refunded')
+        " . FEE_PAID_JOIN . " WHERE s.status = 'active' OR i.id IS NOT NULL) t GROUP BY fee_status");
 $fs->execute([$feeMonth]);
 $feeCounts = array_fill_keys(array_keys(feeStatuses()), 0); $feeExpected = $feeReceived = $feeOwed = 0;
 foreach ($fs->fetchAll() as $r) { $feeCounts[$r['fee_status']] = (int) $r['n']; $feeExpected += $r['expected']; $feeReceived += $r['received']; $feeOwed += $r['owed']; }
+$feeGroups = [
+    'paid'        => ['Paid', $feeCounts['paid'] + $feeCounts['paid_late'] + $feeCounts['written_off']],
+    'outstanding' => ['Unpaid', $feeCounts['unpaid'] + $feeCounts['late'] + $feeCounts['overdue']],
+    'late'        => ['Late', $feeCounts['paid_late'] + $feeCounts['late']],
+    'overdue'     => ['Overdue', $feeCounts['overdue']],
+];
 ?>
 
 <!-- ── Page header ── -->
@@ -133,7 +142,7 @@ foreach ($fs->fetchAll() as $r) { $feeCounts[$r['fee_status']] = (int) $r['n']; 
   </div>
 </div>
 
-<!-- ── Last month's fees ── -->
+<!-- ── This month's fees ── -->
 <a href="fees/monthly.php" class="text-decoration-none">
 <div class="stat-card mb-4">
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
@@ -143,8 +152,9 @@ foreach ($fs->fetchAll() as $r) { $feeCounts[$r['fee_status']] = (int) $r['n']; 
         <?php if ($feeOwed > 0): ?><span class="text-danger ms-2"><?= formatMoney($feeOwed) ?> still owed</span><?php endif; ?></div>
     </div>
     <div class="d-flex flex-wrap gap-2">
-      <?php foreach (['paid_on_time', 'paid_late', 'part_paid', 'owed', 'overdue'] as $k): ?>
-        <span class="d-inline-flex align-items-center gap-1"><?= feeStatusBadge($k) ?><strong class="text-dark"><?= $feeCounts[$k] ?></strong></span>
+      <?php foreach ($feeGroups as $k => [$label, $n]):
+          $badge = ['paid' => 'paid', 'outstanding' => 'unpaid', 'late' => 'late', 'overdue' => 'overdue'][$k]; ?>
+        <span class="d-inline-flex align-items-center gap-1"><?= str_replace('>' . feeStatuses()[$badge][0] . '<', '>' . $label . '<', feeStatusBadge($badge)) ?><strong class="text-dark"><?= $n ?></strong></span>
       <?php endforeach; ?>
     </div>
   </div>

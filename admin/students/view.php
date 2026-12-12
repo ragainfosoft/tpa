@@ -302,7 +302,7 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 <?php
 $totalOwed  = array_sum(array_map(fn($i) => max(0, (float) $i['balance']), $invoices));
 $totalPaid  = array_sum(array_map(fn($i) => (float) $i['paid'], $invoices));
-$lateCount  = count(array_filter($invoices, fn($i) => in_array($i['fee_status'], ['paid_late', 'overdue'], true)));
+$lateCount  = count(array_filter($invoices, fn($i) => in_array($i['fee_status'], ['paid_late', 'late', 'overdue'], true)));
 ?>
 <div class="row g-3 mb-3">
   <div class="col-sm-3"><div class="stat-card text-center"><div class="stat-value text-success"><?= formatMoney($totalPaid) ?></div><div class="stat-label">Received</div></div></div>

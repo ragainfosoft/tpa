@@ -8,9 +8,14 @@
 // rows against it, and the status below is derived from expected vs received.
 // =====================================================
 
-// Day of the following month by which a month's fee counts as paid on time.
+// Fees are paid in advance: a month's fee is due by the 10th of that same
+// month (fee_due_day). Not fully paid after that = Late; after the 15th
+// (fee_overdue_day) = Overdue.
 function feeDueDay(): int {
     return max(1, min(28, (int) getSetting('fee_due_day', '10')));
+}
+function feeOverdueDay(): int {
+    return max(feeDueDay(), min(28, (int) getSetting('fee_overdue_day', '15')));
 }
 
 // Normalise 'YYYY-MM', 'YYYY-MM-DD' or any date string to 'YYYY-MM-01'.
@@ -20,10 +25,13 @@ function feeMonthStart(string $month): string {
     return $ts ? date('Y-m-01', $ts) : date('Y-m-01');
 }
 
-// November 2026 → 2026-12-10 (with fee_due_day = 10)
+// December 2026 → 2026-12-10 (fee_due_day = 10)
 function feeMonthDueDate(string $month): string {
-    $next = date('Y-m', strtotime(feeMonthStart($month) . ' +1 month'));
-    return $next . '-' . str_pad((string) feeDueDay(), 2, '0', STR_PAD_LEFT);
+    return substr(feeMonthStart($month), 0, 8) . str_pad((string) feeDueDay(), 2, '0', STR_PAD_LEFT);
+}
+// December 2026 → 2026-12-15 (fee_overdue_day = 15)
+function feeMonthOverdueDate(string $month): string {
+    return substr(feeMonthStart($month), 0, 8) . str_pad((string) feeOverdueDay(), 2, '0', STR_PAD_LEFT);
 }
 
 function feeMonthLabel(string $month): string {
@@ -42,47 +50,53 @@ const FEE_PAID_JOIN = "LEFT JOIN (SELECT invoice_id, SUM(amount) AS paid, MIN(pa
 const FEE_BALANCE_SQL = "(CASE WHEN i.status IN ('cancelled','refunded') THEN 0
                           ELSE i.amount_due - COALESCE(pp.paid, 0) - i.written_off END)";
 
-// SQL CASE giving the reconciliation status for alias `i` (may be NULL = no fee entered).
-function feeStatusSql(): string {
+/**
+ * SQL CASE giving the status of one student's month. Alias `i` may be NULL
+ * (no fee entered yet — that counts as unpaid). $monthExpr is an SQL
+ * expression for the first day of the month (a quoted date, i.billing_month,
+ * or a joined month column).
+ *   paid / paid_late / written_off  — fully settled
+ *   unpaid   — not fully paid, on or before the 10th (or future month)
+ *   late     — not fully paid, 11th–15th
+ *   overdue  — not fully paid after the 15th
+ */
+function feeStatusSql(string $monthExpr = 'i.billing_month'): string {
+    $m   = "COALESCE($monthExpr, DATE_FORMAT(i.due_date, '%Y-%m-01'))";
+    $due = "DATE_ADD($m, INTERVAL " . (feeDueDay() - 1) . " DAY)";
+    $od  = "DATE_ADD($m, INTERVAL " . (feeOverdueDay() - 1) . " DAY)";
     return "(CASE
-        WHEN i.id IS NULL THEN 'not_set'
-        WHEN i.status IN ('cancelled','refunded') THEN 'cancelled'
-        WHEN i.amount_due - COALESCE(pp.paid, 0) - i.written_off <= 0.005 THEN
+        WHEN i.id IS NOT NULL AND i.status IN ('cancelled','refunded') THEN 'cancelled'
+        WHEN i.id IS NOT NULL AND i.amount_due - COALESCE(pp.paid, 0) - i.written_off <= 0.005 THEN
             (CASE WHEN i.written_off > 0 THEN 'written_off'
-                  WHEN COALESCE(pp.last_paid, i.due_date) <= i.due_date THEN 'paid_on_time'
+                  WHEN COALESCE(pp.last_paid, $due) <= $due THEN 'paid'
                   ELSE 'paid_late' END)
-        WHEN COALESCE(pp.paid, 0) > 0 THEN 'part_paid'
-        WHEN CURDATE() > i.due_date THEN 'overdue'
-        ELSE 'owed' END)";
+        WHEN CURDATE() <= $due THEN 'unpaid'
+        WHEN CURDATE() <= $od THEN 'late'
+        ELSE 'overdue' END)";
 }
 
 // Labels/colours for each status, in display order.
 function feeStatuses(): array {
     return [
-        'paid_on_time' => ['Paid on time', 'success',   'bi-check-circle-fill'],
-        'paid_late'    => ['Paid late',    'warning',   'bi-clock-history'],
-        'part_paid'    => ['Part paid',    'orange',    'bi-pie-chart-fill'],
-        'owed'         => ['Owed',         'info',      'bi-hourglass-split'],
-        'overdue'      => ['Overdue',      'danger',    'bi-exclamation-triangle-fill'],
-        'written_off'  => ['Written off',  'secondary', 'bi-check2-square'],
-        'not_set'      => ['Not set',      'light',     'bi-dash-circle'],
-        'cancelled'    => ['Cancelled',    'secondary', 'bi-x-circle'],
+        'paid'        => ['Paid',        'success',   'bi-check-circle-fill'],
+        'paid_late'   => ['Paid late',   'success',   'bi-clock-history'],
+        'written_off' => ['Written off', 'secondary', 'bi-check2-square'],
+        'unpaid'      => ['Unpaid',      'info',      'bi-hourglass-split'],
+        'late'        => ['Late',        'warning',   'bi-exclamation-circle-fill'],
+        'overdue'     => ['Overdue',     'danger',    'bi-exclamation-triangle-fill'],
+        'cancelled'   => ['Cancelled',   'secondary', 'bi-x-circle'],
     ];
 }
 
 function feeStatusBadge(string $status): string {
     $s = feeStatuses()[$status] ?? [ucfirst($status), 'secondary', 'bi-circle'];
-    $special = [
-        'orange' => 'bg-warning text-dark',
-        'light'  => 'bg-light text-muted border',
-    ];
-    $cls = $special[$s[1]] ?? "bg-{$s[1]}-subtle text-{$s[1]}-emphasis border border-{$s[1]}-subtle";
+    $cls = $s[1] === 'warning' ? 'bg-warning text-dark' : "bg-{$s[1]}-subtle text-{$s[1]}-emphasis border border-{$s[1]}-subtle";
     return '<span class="badge ' . $cls . '"><i class="bi ' . $s[2] . ' me-1"></i>' . h($s[0]) . '</span>';
 }
 
 // Re-derive invoices.status (paid/partial/unpaid/overdue) from payments + write-off.
 function recalcInvoiceStatus(PDO $db, int $invoiceId): ?string {
-    $q = $db->prepare('SELECT i.amount_due, i.written_off, i.due_date, i.status,
+    $q = $db->prepare('SELECT i.amount_due, i.written_off, i.due_date, i.status, i.billing_month,
                               (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id = i.id AND reconciled = 1) AS paid
                        FROM invoices i WHERE i.id = ?');
     $q->execute([$invoiceId]);
@@ -91,7 +105,7 @@ function recalcInvoiceStatus(PDO $db, int $invoiceId): ?string {
     $balance = (float) $r['amount_due'] - (float) $r['paid'] - (float) $r['written_off'];
     if ($balance <= 0.005)               $status = 'paid';
     elseif ((float) $r['paid'] > 0.005)  $status = 'partial';
-    elseif ($r['due_date'] < date('Y-m-d')) $status = 'overdue';
+    elseif (date('Y-m-d') > ($r['billing_month'] ? feeMonthOverdueDate($r['billing_month']) : $r['due_date'])) $status = 'overdue';
     else                                  $status = 'unpaid';
     if ($status !== $r['status']) {
         $db->prepare('UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$status, $invoiceId]);

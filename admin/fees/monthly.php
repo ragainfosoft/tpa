@@ -4,8 +4,8 @@
 //
 // Staff enter what each student is expected to pay for a month, money
 // received (bank matches / cash) is recorded against it, and each
-// student/month is shown as Paid on time / Paid late / Part paid / Owed /
-// Overdue / Written off. Nothing here is ever sent to parents.
+// student/month is Paid, Unpaid (due by the 10th), Late (11th–15th) or
+// Overdue (after the 15th). Nothing here is ever sent to parents.
 // =====================================================
 
 require_once __DIR__ . '/../includes/config.php';
@@ -15,22 +15,25 @@ startSecureSession();
 requireRole(['admin', 'staff', 'branch_manager']);
 $db = getDB();
 
-// Selected month (?m=YYYY-MM). Default: last month — fees are worked out at month end.
-$monthStart = feeMonthStart(preg_match('/^\d{4}-\d{2}$/', $_REQUEST['m'] ?? '') ? $_REQUEST['m'] : date('Y-m', strtotime('first day of last month')));
+// Selected month (?m=YYYY-MM). Default: this month — fees are paid in advance.
+$monthStart = feeMonthStart(preg_match('/^\d{4}-\d{2}$/', $_REQUEST['m'] ?? '') ? $_REQUEST['m'] : date('Y-m'));
 $prevMonth  = date('Y-m-01', strtotime("$monthStart -1 month"));
 $nextMonth  = date('Y-m-01', strtotime("$monthStart +1 month"));
 $monthLabel = feeMonthLabel($monthStart);
 $dueDate    = feeMonthDueDate($monthStart);
+$overdueDate = feeMonthOverdueDate($monthStart);
 
 // One row per student for the month: active students, plus anyone who has a record that month.
 function monthlyBaseSql(): string {
+    global $monthStart;
+    $m = "'" . feeMonthStart($monthStart) . "'";
     return "SELECT * FROM (
         SELECT s.id AS student_id, s.student_ref, CONCAT(s.first_name,' ',s.last_name) AS student_name, s.centre,
                s.status AS student_status, s.credit_balance,
                i.id AS invoice_id, i.amount_due, i.written_off, i.writeoff_note, i.due_date,
                COALESCE(pp.paid, 0) AS paid, pp.first_paid, pp.last_paid,
                CASE WHEN i.id IS NULL THEN NULL ELSE " . FEE_BALANCE_SQL . " END AS balance,
-               " . feeStatusSql() . " AS fee_status,
+               " . feeStatusSql($m) . " AS fee_status,
                (SELECT pi.amount_due FROM invoices pi WHERE pi.student_id = s.id AND pi.billing_month = ?
                   AND pi.status NOT IN ('cancelled','refunded') ORDER BY pi.id DESC LIMIT 1) AS prev_amount
         FROM students s
@@ -44,8 +47,12 @@ function monthlyFilter(string $monthStart, string $prevMonth): array {
     $where  = ['1=1'];
     $params = [$prevMonth, $monthStart];
     $status = $_GET['status'] ?? '';
-    if ($status === 'outstanding') {
-        $where[] = "x.fee_status IN ('part_paid','owed','overdue')";
+    if ($status === 'paid') {
+        $where[] = "x.fee_status IN ('paid','paid_late','written_off')";
+    } elseif ($status === 'outstanding') {
+        $where[] = "x.fee_status IN ('unpaid','late','overdue')";
+    } elseif ($status === 'late') {
+        $where[] = "x.fee_status IN ('paid_late','late')";
     } elseif ($status !== '' && isset(feeStatuses()[$status])) {
         $where[] = 'x.fee_status = ?'; $params[] = $status;
     }
@@ -219,20 +226,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // ── Month summary (also served as HTML partial for live refresh) ────────────
 function monthlySummary(PDO $db, string $monthStart, string $prevMonth): array {
-    $st = $db->prepare('SELECT fee_status, COUNT(*) AS n, COALESCE(SUM(amount_due),0) AS expected, COALESCE(SUM(paid),0) AS received,
-                               COALESCE(SUM(GREATEST(balance,0)),0) AS outstanding, COALESCE(SUM(written_off),0) AS written_off
+    $st = $db->prepare('SELECT fee_status, COUNT(*) AS n, COUNT(invoice_id) AS with_fee, COALESCE(SUM(amount_due),0) AS expected,
+                               COALESCE(SUM(paid),0) AS received, COALESCE(SUM(GREATEST(balance,0)),0) AS outstanding,
+                               COALESCE(SUM(written_off),0) AS written_off, SUM(paid > 0) AS part
                         FROM (' . monthlyBaseSql() . ') y GROUP BY fee_status');
     $st->execute([$prevMonth, $monthStart]);
-    $sum = ['counts' => array_fill_keys(array_keys(feeStatuses()), 0), 'expected' => 0, 'received' => 0, 'outstanding' => 0, 'written_off' => 0, 'students' => 0];
+    $blank = ['n' => 0, 'with_fee' => 0, 'expected' => 0.0, 'received' => 0.0, 'outstanding' => 0.0, 'written_off' => 0.0, 'part' => 0];
+    $sum = ['counts' => array_fill_keys(array_keys(feeStatuses()), 0), 'groups' => array_fill_keys(['paid', 'unpaid', 'late', 'overdue'], $blank),
+            'expected' => 0, 'received' => 0, 'outstanding' => 0, 'students' => 0, 'with_fee' => 0];
     foreach ($st->fetchAll() as $r) {
         $sum['counts'][$r['fee_status']] = (int) $r['n'];
-        $sum['students']    += (int) $r['n'];
-        $sum['expected']    += (float) $r['expected'];
-        $sum['received']    += (float) $r['received'];
+        $sum['students'] += (int) $r['n'];
+        $sum['with_fee'] += (int) $r['with_fee'];
+        $sum['expected'] += (float) $r['expected'];
+        $sum['received'] += (float) $r['received'];
         $sum['outstanding'] += (float) $r['outstanding'];
-        $sum['written_off'] += (float) $r['written_off'];
+        // Card groups overlap: Paid / Unpaid split everyone; Late = missed the due day
+        // (paid late, or still unpaid until the overdue day); Overdue = still unpaid after it.
+        $in = ['paid' => ['paid', 'paid_late', 'written_off'], 'unpaid' => ['unpaid', 'late', 'overdue'],
+               'late' => ['paid_late', 'late'], 'overdue' => ['overdue']];
+        foreach ($in as $g => $statuses) {
+            if (!in_array($r['fee_status'], $statuses, true)) continue;
+            foreach (['n', 'with_fee', 'part'] as $k) $sum['groups'][$g][$k] += (int) $r[$k];
+            foreach (['expected', 'received', 'outstanding', 'written_off'] as $k) $sum['groups'][$g][$k] += (float) $r[$k];
+        }
     }
-    $sum['rate'] = $sum['expected'] > 0 ? min(100, round(($sum['received'] + $sum['written_off']) / $sum['expected'] * 100)) : 0;
+    $sum['rate'] = $sum['expected'] > 0 ? min(100, round($sum['received'] / $sum['expected'] * 100)) : 0;
 
     // Per centre: active students and this month's money
     $cs = $db->prepare("SELECT COALESCE(NULLIF(centre,''), 'No centre') AS centre,
@@ -240,7 +259,8 @@ function monthlySummary(PDO $db, string $monthStart, string $prevMonth): array {
                                COUNT(invoice_id) AS with_fee,
                                COALESCE(SUM(amount_due),0) AS expected, COALESCE(SUM(paid),0) AS received,
                                COALESCE(SUM(GREATEST(balance,0)),0) AS owed,
-                               SUM(fee_status IN ('part_paid','owed','overdue')) AS owing_n
+                               SUM(fee_status IN ('paid','paid_late','written_off')) AS paid_n,
+                               SUM(fee_status IN ('unpaid','late','overdue')) AS owing_n
                         FROM (" . monthlyBaseSql() . ") y GROUP BY COALESCE(NULLIF(centre,''), 'No centre') ORDER BY active DESC");
     $cs->execute([$prevMonth, $monthStart]);
     $sum['centres'] = $cs->fetchAll();
@@ -249,8 +269,36 @@ function monthlySummary(PDO $db, string $monthStart, string $prevMonth): array {
 }
 
 function renderMonthlySummary(array $sum, string $monthLabel, string $dueDate, string $fStatus): string {
-    $c = $sum['counts'];
+    $g = $sum['groups'];
+    $overdueDate = feeMonthOverdueDate($dueDate);
+    $today = date('Y-m-d');
+    $plural = fn(int $n, string $w) => $n . ' ' . $w . ($n === 1 ? '' : 's');
+    $pct = fn(int $n) => $sum['students'] > 0 ? round($n / $sum['students'] * 100) : 0;
     $centreIcons = ['Chelmsford' => 'bi-geo-alt-fill', 'Chadwell Heath' => 'bi-geo-alt-fill', 'Romford' => 'bi-geo-alt-fill', 'Online' => 'bi-laptop'];
+    // Which phase the month is in right now
+    $phase = $today <= $dueDate ? 'unpaid' : ($today <= $overdueDate ? 'late' : 'overdue');
+    $owedLine = function (array $grp): string {
+        $noFee = $grp['n'] - $grp['with_fee'];
+        $bits = [];
+        if ($grp['outstanding'] > 0) $bits[] = '<span class="fw-600">' . formatMoney($grp['outstanding']) . '</span> owed';
+        if ($grp['part'] > 0)        $bits[] = $grp['part'] . ' part paid';
+        if ($noFee > 0)              $bits[] = $noFee . ' no fee entered';
+        return $bits ? implode(' · ', $bits) : 'None';
+    };
+    $c = $sum['counts'];
+    $cards = [
+        'paid' => ['Paid', 'paid', 'success', 'bi-check-circle-fill', '#198754',
+            '<span class="fw-600">' . formatMoney($g['paid']['received']) . '</span> received'
+            . ($c['written_off'] ? ' · ' . $c['written_off'] . ' written off' : ''),
+            $c['paid'] . ' on time' . ($c['paid_late'] ? ' · ' . $c['paid_late'] . ' paid late' : '')],
+        'unpaid' => ['Unpaid', 'outstanding', 'secondary', 'bi-hourglass-split', '#6c757d', $owedLine($g['unpaid']),
+            $phase === 'unpaid' ? 'Due by ' . formatDate($dueDate) : 'Was due by ' . formatDate($dueDate)],
+        'late' => ['Late', 'late', 'warning', 'bi-exclamation-circle-fill', '#e0a800',
+            $c['late'] . ' still unpaid · ' . $c['paid_late'] . ' paid late',
+            'Missed ' . formatDate($dueDate, 'd M') . ' — late until ' . formatDate($overdueDate, 'd M')],
+        'overdue' => ['Overdue', 'overdue', 'danger', 'bi-exclamation-triangle-fill', '#dc3545', $owedLine($g['overdue']),
+            'Still unpaid after ' . formatDate($overdueDate, 'd M')],
+    ];
     ob_start(); ?>
     <div class="row g-3 mb-3">
       <div class="col-6 col-lg">
@@ -258,11 +306,11 @@ function renderMonthlySummary(array $sum, string $monthLabel, string $dueDate, s
         <div class="stat-card h-100" style="border-left:4px solid var(--navy);">
           <div class="stat-label"><i class="bi bi-people-fill me-1"></i>Active students</div>
           <div class="stat-value" style="font-size:1.7rem;"><?= (int) $sum['active'] ?></div>
-          <div class="small text-muted"><?= $sum['students'] - $c['not_set'] ?> with a <?= h(date('M', strtotime(feeMonthStart($monthLabel)))) ?> fee entered</div>
+          <div class="small text-muted"><?= $sum['with_fee'] ?> with a <?= h(date('M', strtotime(feeMonthStart($dueDate)))) ?> fee entered</div>
         </div></a>
       </div>
       <?php foreach ($sum['centres'] as $ce):
-          $pct = (float) $ce['expected'] > 0 ? min(100, round($ce['received'] / $ce['expected'] * 100)) : 0; ?>
+          $cp = (float) $ce['expected'] > 0 ? min(100, round($ce['received'] / $ce['expected'] * 100)) : 0; ?>
       <div class="col-6 col-lg">
         <a href="#" class="text-decoration-none js-centre-card" data-centre="<?= h($ce['centre'] === 'No centre' ? '' : $ce['centre']) ?>">
         <div class="stat-card h-100">
@@ -270,51 +318,44 @@ function renderMonthlySummary(array $sum, string $monthLabel, string $dueDate, s
             <div class="stat-label"><i class="bi <?= $centreIcons[$ce['centre']] ?? 'bi-geo-alt' ?> me-1"></i><?= h($ce['centre']) ?></div>
             <span class="fw-800" style="font-size:1.35rem;color:var(--navy);"><?= (int) $ce['active'] ?></span>
           </div>
-          <div class="small text-muted mb-1">active student<?= (int) $ce['active'] === 1 ? '' : 's' ?></div>
+          <div class="small text-muted mb-1">active · <span class="text-success fw-600"><?= (int) $ce['paid_n'] ?> paid</span> · <span class="<?= (int) $ce['owing_n'] ? 'text-danger fw-600' : '' ?>"><?= (int) $ce['owing_n'] ?> not paid</span></div>
           <div class="small"><span class="text-success fw-600"><?= formatMoney($ce['received']) ?></span> <span class="text-muted">of <?= formatMoney($ce['expected']) ?></span></div>
-          <div class="progress my-1" style="height:5px;"><div class="progress-bar bg-success" style="width:<?= $pct ?>%;"></div></div>
-          <div class="small <?= (float) $ce['owed'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= (float) $ce['owed'] > 0 ? formatMoney($ce['owed']) . ' owed · ' . (int) $ce['owing_n'] . ' student' . ((int) $ce['owing_n'] === 1 ? '' : 's') : 'Nothing owed' ?></div>
+          <div class="progress my-1" style="height:5px;"><div class="progress-bar bg-success" style="width:<?= $cp ?>%;"></div></div>
+          <div class="small <?= (float) $ce['owed'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= (float) $ce['owed'] > 0 ? formatMoney($ce['owed']) . ' owed' : 'Nothing owed' ?></div>
         </div></a>
       </div>
       <?php endforeach; ?>
     </div>
     <div class="row g-3 mb-3">
-      <div class="col-6 col-xl-3"><div class="stat-card h-100">
-        <div class="stat-label">Expected · <?= h($monthLabel) ?></div>
-        <div class="stat-value" style="font-size:1.5rem;"><?= formatMoney($sum['expected']) ?></div>
-        <div class="small text-muted mb-2"><?= $sum['students'] - $c['not_set'] ?> of <?= $sum['students'] ?> students have a fee entered</div>
-        <div class="progress" style="height:6px;"><div class="progress-bar bg-success" style="width:<?= $sum['rate'] ?>%;"></div></div>
-        <div class="small mt-1"><span class="fw-700 text-success"><?= $sum['rate'] ?>%</span> <span class="text-muted">collected</span></div>
-      </div></div>
-      <div class="col-6 col-xl-3"><div class="stat-card h-100">
-        <div class="stat-label">Received for <?= h($monthLabel) ?></div>
-        <div class="stat-value text-success" style="font-size:1.5rem;"><?= formatMoney($sum['received']) ?></div>
-        <div class="small text-muted">Payments matched to this month, whenever they arrived</div>
-      </div></div>
-      <div class="col-6 col-xl-3"><a href="#" class="text-decoration-none js-status-pill" data-status="outstanding"><div class="stat-card h-100">
-        <div class="stat-label">Still owed</div>
-        <div class="stat-value" style="font-size:1.5rem;color:#e65100;"><?= formatMoney($sum['outstanding']) ?></div>
-        <div class="small text-muted"><?= $c['owed'] + $c['part_paid'] + $c['overdue'] ?> student<?= ($c['owed'] + $c['part_paid'] + $c['overdue']) === 1 ? '' : 's' ?> · due by <?= formatDate($dueDate) ?></div>
-      </div></a></div>
-      <div class="col-6 col-xl-3"><div class="stat-card h-100">
-        <div class="stat-label">Written off</div>
-        <div class="stat-value text-secondary" style="font-size:1.5rem;"><?= formatMoney($sum['written_off']) ?></div>
-        <div class="small text-muted"><?= $c['written_off'] ?> accepted short payment<?= $c['written_off'] === 1 ? '' : 's' ?></div>
-      </div></div>
+      <?php foreach ($cards as $k => [$label, $filter, $color, $icon, $hex, $detail, $sub]):
+          $n = $g[$k]['n']; $active = $fStatus === $filter; ?>
+      <div class="col-6 col-xl-3">
+        <a href="#" class="text-decoration-none js-status-pill js-status-card" data-status="<?= $filter ?>" data-color="<?= $color ?>" data-hex="<?= $hex ?>">
+        <div class="stat-card h-100" style="border-left:4px solid <?= $hex ?>;<?= $active ? "outline:2px solid $hex;" : '' ?>">
+          <div class="d-flex justify-content-between align-items-start">
+            <div class="stat-label"><i class="bi <?= $icon ?> me-1" style="color:<?= $hex ?>;"></i><?= $label ?></div>
+            <span class="small text-muted"><?= $pct($n) ?>%</span>
+          </div>
+          <div class="stat-value" style="font-size:1.7rem;color:<?= $hex ?>;"><?= $n ?> <span class="fs-6 fw-normal text-muted" style="font-family:inherit;">student<?= $n === 1 ? '' : 's' ?></span></div>
+          <div class="small text-dark"><?= $detail ?></div>
+          <div class="small text-muted"><?= h($sub) ?></div>
+        </div></a>
+      </div>
+      <?php endforeach; ?>
     </div>
-    <div class="d-flex flex-wrap gap-2 mb-3" id="statusPills">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3" id="statusPills">
       <?php
-        $pills = ['' => ['All', $sum['students'], 'dark'], 'outstanding' => ['Not fully paid', $c['owed'] + $c['part_paid'] + $c['overdue'], 'danger']];
-        foreach (feeStatuses() as $k => $s) {
-            if ($k === 'cancelled') continue;
-            $color = ['orange' => 'warning', 'light' => 'secondary'][$s[1]] ?? $s[1];
-            $pills[$k] = [$s[0], $c[$k], $color];
-        }
+        $pills = ['' => ['All active students', $sum['students'], 'dark'],
+                  'paid' => ['All paid', $g['paid']['n'], 'success'],
+                  'outstanding' => ['All unpaid', $g['unpaid']['n'], 'secondary'],
+                  'late' => ['All late', $g['late']['n'], 'warning'],
+                  'overdue' => ['All overdue', $g['overdue']['n'], 'danger']];
         foreach ($pills as $k => [$label, $count, $color]): ?>
         <button type="button" class="btn btn-sm <?= $fStatus === $k ? "btn-$color" : "btn-outline-$color" ?> js-status-pill" data-status="<?= $k ?>" data-color="<?= $color ?>">
           <?= h($label) ?> <span class="badge bg-white text-dark ms-1"><?= (int) $count ?></span>
         </button>
       <?php endforeach; ?>
+      <span class="small text-muted ms-auto">Collected <strong class="text-success"><?= formatMoney($sum['received']) ?></strong> of <?= formatMoney($sum['expected']) ?> expected (<?= $sum['rate'] ?>%)</span>
     </div>
     <?php return ob_get_clean();
 }
@@ -406,14 +447,16 @@ if (($_GET['ajax'] ?? '') === '1' || ($_GET['export'] ?? '') === 'csv') {
 
             $paidOn = '<span class="text-muted">—</span>';
             if ($r['last_paid']) {
-                $late = $r['last_paid'] > ($r['due_date'] ?: $dueDate);
+                $late = $r['last_paid'] > $dueDate;
                 $paidOn = '<span class="text-nowrap ' . ($late ? 'text-warning-emphasis fw-600' : '') . '">' . formatDate($r['last_paid']) . '</span>';
                 if ($r['first_paid'] !== $r['last_paid']) $paidOn = '<span class="small text-muted text-nowrap">' . formatDate($r['first_paid'], 'd M') . ' – </span>' . $paidOn;
             }
 
             $status = feeStatusBadge($r['fee_status']);
-            if ($r['fee_status'] === 'part_paid' && $r['due_date'] && date('Y-m-d') > $r['due_date']) {
-                $status .= '<div class="small text-danger">past due</div>';
+            if (!$hasFee) {
+                $status .= '<div class="small text-muted">no fee entered</div>';
+            } elseif ($paid > 0 && $bal > 0.005) {
+                $status .= '<div class="small text-warning-emphasis">part paid</div>';
             }
 
             $actions = '';
@@ -444,26 +487,48 @@ if (($_GET['ajax'] ?? '') === '1' || ($_GET['export'] ?? '') === 'csv') {
     );
 }
 
-// ── Payment history matrix (last 6 months up to the selected month) ────────
+// ── Payment history matrix (all active students × last 6 months) ──────────
+// Months with no fee entered still count as unpaid/late/overdue, but only from
+// when fee tracking started and the student joined.
 $histMonths = [];
 for ($k = 5; $k >= 0; $k--) $histMonths[] = date('Y-m-01', strtotime("$monthStart -$k month"));
-$hist = $db->prepare("SELECT s.id AS student_id, s.student_ref, CONCAT(s.first_name,' ',s.last_name) AS student_name,
+// Monthly fee tracking began Nov 2026 — earlier months with nothing entered are left blank.
+$trackFrom = feeMonthStart((string) getSetting('fee_tracking_start', '2026-11-01'));
+$hist = $db->prepare("SELECT s.id AS student_id, s.student_ref, CONCAT(s.first_name,' ',s.last_name) AS student_name, s.join_date,
                              i.billing_month, i.amount_due, COALESCE(pp.paid,0) AS paid, pp.last_paid, " . feeStatusSql() . " AS fee_status
-                      FROM invoices i JOIN students s ON s.id = i.student_id " . FEE_PAID_JOIN . "
-                      WHERE i.billing_month BETWEEN ? AND ? AND i.status NOT IN ('cancelled','refunded')
+                      FROM students s
+                      LEFT JOIN invoices i ON i.student_id = s.id AND i.billing_month BETWEEN ? AND ? AND i.status NOT IN ('cancelled','refunded')
+                      " . FEE_PAID_JOIN . "
+                      WHERE s.status = 'active' OR i.id IS NOT NULL
                       ORDER BY s.student_ref, i.billing_month");
 $hist->execute([$histMonths[0], $monthStart]);
+// Status of a month with no fee entered, by today's date
+$noFeeStatus = function (string $month): string {
+    $today = date('Y-m-d');
+    return $today <= feeMonthDueDate($month) ? 'unpaid' : ($today <= feeMonthOverdueDate($month) ? 'late' : 'overdue');
+};
 $matrix = [];
 foreach ($hist->fetchAll() as $h) {
     $sid = (int) $h['student_id'];
-    $matrix[$sid] ??= ['ref' => $h['student_ref'], 'name' => $h['student_name'], 'cells' => [], 'late' => 0];
-    $matrix[$sid]['cells'][$h['billing_month']] = $h;
-    if (in_array($h['fee_status'], ['paid_late', 'overdue'], true)
-        || ($h['fee_status'] === 'part_paid' && $h['billing_month'] < $monthStart)) {
-        $matrix[$sid]['late']++;
+    if (!isset($matrix[$sid])) {
+        $from = max($trackFrom, $h['join_date'] ? date('Y-m-01', strtotime($h['join_date'])) : $trackFrom);
+        $matrix[$sid] = ['ref' => $h['student_ref'], 'name' => $h['student_name'], 'from' => $from, 'cells' => [], 'late' => 0, 'owing' => 0];
+    }
+    if ($h['billing_month']) $matrix[$sid]['cells'][$h['billing_month']] = $h;
+}
+foreach ($matrix as &$m) {
+    foreach ($histMonths as $hm) {
+        if (!isset($m['cells'][$hm])) {
+            if ($hm < $m['from']) continue;
+            $m['cells'][$hm] = ['fee_status' => $noFeeStatus($hm), 'amount_due' => null, 'paid' => 0, 'last_paid' => null];
+        }
+        $st = $m['cells'][$hm]['fee_status'];
+        if (in_array($st, ['paid_late', 'late', 'overdue'], true)) $m['late']++;
+        if (in_array($st, ['unpaid', 'late', 'overdue'], true)) $m['owing']++;
     }
 }
-uasort($matrix, fn($a, $b) => [$b['late'], $a['ref']] <=> [$a['late'], $b['ref']]);
+unset($m);
+uasort($matrix, fn($a, $b) => [$b['late'], $b['owing'], $a['ref']] <=> [$a['late'], $a['owing'], $b['ref']]);
 $usuallyLate = count(array_filter($matrix, fn($m) => $m['late'] >= 2));
 
 $sum = monthlySummary($db, $monthStart, $prevMonth);
@@ -498,7 +563,7 @@ $ym = fn($d) => substr($d, 0, 7);
     <input type="month" id="monthPicker" class="form-control form-control-sm fw-700 text-center rounded-0" style="width:170px;" value="<?= $ym($monthStart) ?>">
     <a href="?m=<?= $ym($nextMonth) ?>" class="btn btn-sm btn-outline-dark" title="Next month"><i class="bi bi-chevron-right"></i></a>
   </div>
-  <span class="small text-muted"><i class="bi bi-info-circle me-1"></i>On time = fully paid by <strong><?= formatDate($dueDate) ?></strong> (<?= feeDueDay() ?>th of the following month)</span>
+  <span class="small text-muted"><i class="bi bi-info-circle me-1"></i>Due by <strong><?= formatDate($dueDate) ?></strong> · not paid after that = <span class="text-warning-emphasis fw-600">Late</span> · after <strong><?= formatDate($overdueDate) ?></strong> = <span class="text-danger fw-600">Overdue</span></span>
 </div>
 
 <div id="feeSummary"><?= renderMonthlySummary($sum, $monthLabel, $dueDate, $fStatus) ?></div>
@@ -545,40 +610,47 @@ $ym = fn($d) => substr($d, 0, 7);
     <div class="d-flex gap-2 align-items-center">
       <div class="form-check form-switch mb-0">
         <input class="form-check-input" type="checkbox" id="onlyLate">
-        <label class="form-check-label small" for="onlyLate">Usually late only <span class="badge bg-warning text-dark"><?= $usuallyLate ?></span></label>
+        <label class="form-check-label small" for="onlyLate">Usually late (2+) <span class="badge bg-warning text-dark"><?= $usuallyLate ?></span></label>
+      </div>
+      <div class="form-check form-switch mb-0">
+        <input class="form-check-input" type="checkbox" id="onlyOwing">
+        <label class="form-check-label small" for="onlyOwing">Owing only</label>
       </div>
       <input type="search" id="histSearch" class="form-control form-control-sm" style="width:180px;" placeholder="Filter…">
     </div>
   </div>
   <div class="d-flex flex-wrap gap-2 small mb-2">
-    <?php foreach (['paid_on_time', 'paid_late', 'part_paid', 'owed', 'overdue', 'written_off'] as $k): ?><?= feeStatusBadge($k) ?><?php endforeach; ?>
+    <?php foreach (['paid', 'paid_late', 'written_off', 'unpaid', 'late', 'overdue'] as $k): ?><?= feeStatusBadge($k) ?><?php endforeach; ?>
+    <span class="text-muted ms-1">Amount shown = expected fee; <em>no fee</em> = nothing entered for that month (still counts as not paid).</span>
   </div>
   <?php if (!$matrix): ?>
-    <div class="text-muted small text-center py-3">No monthly fees recorded in this period yet.</div>
+    <div class="text-muted small text-center py-3">No active students.</div>
   <?php else: ?>
   <div class="table-responsive" style="max-height:480px;">
     <table class="table table-sm table-bordered mb-0 align-middle" id="histTable" style="font-size:.8rem;">
       <thead class="table-light" style="position:sticky;top:0;">
-        <tr><th>Student</th><?php foreach ($histMonths as $hm): ?><th class="text-center"><a href="?m=<?= $ym($hm) ?>" class="text-decoration-none text-dark"><?= date('M y', strtotime($hm)) ?></a></th><?php endforeach; ?><th class="text-center" title="Months paid late or not paid">Late</th></tr>
+        <tr><th>Student</th><?php foreach ($histMonths as $hm): ?><th class="text-center"><a href="?m=<?= $ym($hm) ?>" class="text-decoration-none text-dark"><?= date('M y', strtotime($hm)) ?></a></th><?php endforeach; ?><th class="text-center" title="Months paid late, late or overdue">Late</th><th class="text-center" title="Months still not fully paid">Unpaid</th></tr>
       </thead>
       <tbody>
       <?php
-        $cellBg = ['paid_on_time' => '#d1e7dd', 'paid_late' => '#fff3cd', 'part_paid' => '#ffe0b2', 'owed' => '#cff4fc', 'overdue' => '#f8d7da', 'written_off' => '#e2e3e5'];
+        $cellBg = ['paid' => '#d1e7dd', 'paid_late' => '#e8f3d6', 'written_off' => '#e2e3e5', 'unpaid' => '#f1f3f5', 'late' => '#fff3cd', 'overdue' => '#f8d7da'];
         $labels = feeStatuses();
         foreach ($matrix as $sid => $m): ?>
-        <tr data-late="<?= $m['late'] ?>" data-text="<?= h(strtolower($m['ref'] . ' ' . $m['name'])) ?>">
+        <tr data-late="<?= $m['late'] ?>" data-owing="<?= $m['owing'] ?>" data-text="<?= h(strtolower($m['ref'] . ' ' . $m['name'])) ?>">
           <td class="text-nowrap"><span class="badge bg-light text-dark border"><?= h($m['ref']) ?></span> <a href="../students/view.php?id=<?= $sid ?>" class="text-decoration-none"><?= h($m['name']) ?></a></td>
           <?php foreach ($histMonths as $hm): $cell = $m['cells'][$hm] ?? null; ?>
             <?php if (!$cell): ?>
               <td class="text-center text-muted">·</td>
             <?php else: ?>
               <td class="text-center" style="background:<?= $cellBg[$cell['fee_status']] ?? '#fff' ?>;"
-                  title="<?= h(($labels[$cell['fee_status']][0] ?? '') . ' — £' . number_format((float) $cell['paid'], 2) . ' of £' . number_format((float) $cell['amount_due'], 2) . ($cell['last_paid'] ? ', paid ' . formatDate($cell['last_paid']) : '')) ?>">
-                <?= formatMoney($cell['amount_due']) ?>
+                  title="<?= h(($labels[$cell['fee_status']][0] ?? '') . ($cell['amount_due'] === null ? ' — no fee entered' : ' — £' . number_format((float) $cell['paid'], 2) . ' of £' . number_format((float) $cell['amount_due'], 2)) . ($cell['last_paid'] ? ', paid ' . formatDate($cell['last_paid']) : '')) ?>">
+                <?= $cell['amount_due'] === null ? '<span class="small text-muted fst-italic">no fee</span>' : formatMoney($cell['amount_due']) ?>
+                <?php if ($cell['amount_due'] !== null && (float) $cell['paid'] > 0 && !in_array($cell['fee_status'], ['paid', 'paid_late', 'written_off'], true)): ?><div class="text-muted" style="font-size:.7rem;">paid <?= formatMoney($cell['paid']) ?></div><?php endif; ?>
               </td>
             <?php endif; ?>
           <?php endforeach; ?>
           <td class="text-center fw-700 <?= $m['late'] >= 2 ? 'text-danger' : ($m['late'] ? 'text-warning-emphasis' : 'text-success') ?>"><?= $m['late'] ?></td>
+          <td class="text-center fw-700 <?= $m['owing'] ? 'text-danger' : 'text-success' ?>"><?= $m['owing'] ?></td>
         </tr>
       <?php endforeach; ?>
       </tbody>
@@ -705,6 +777,10 @@ $extra_js = <<<JS
       b.classList.toggle('btn-' + c, b.dataset.status === st);
       b.classList.toggle('btn-outline-' + c, b.dataset.status !== st);
     });
+    document.querySelectorAll('.js-status-card').forEach(a => {
+      a.querySelector('.stat-card').style.outline = a.dataset.status === st ? '2px solid ' + a.dataset.hex : '';
+    });
+    if (pill.classList.contains('js-status-card')) document.getElementById('monthlyTable').scrollIntoView({ behavior: 'smooth', block: 'start' });
     input.dispatchEvent(new Event('change'));
   });
 
@@ -836,14 +912,16 @@ $extra_js = <<<JS
   });
 
   // History matrix filters
-  const onlyLate = document.getElementById('onlyLate'), histSearch = document.getElementById('histSearch');
+  const onlyLate = document.getElementById('onlyLate'), onlyOwing = document.getElementById('onlyOwing'), histSearch = document.getElementById('histSearch');
   const filterHist = () => {
     const q = (histSearch.value || '').toLowerCase();
     document.querySelectorAll('#histTable tbody tr').forEach(tr => {
-      tr.style.display = (!onlyLate.checked || +tr.dataset.late >= 2) && (!q || tr.dataset.text.includes(q)) ? '' : 'none';
+      tr.style.display = (!onlyLate.checked || +tr.dataset.late >= 2) && (!onlyOwing.checked || +tr.dataset.owing > 0)
+        && (!q || tr.dataset.text.includes(q)) ? '' : 'none';
     });
   };
   onlyLate.addEventListener('change', filterHist);
+  onlyOwing.addEventListener('change', filterHist);
   histSearch.addEventListener('input', filterHist);
 })();
 </script>

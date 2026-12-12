@@ -100,10 +100,10 @@ if (isset($_GET['alloc'])) {
     foreach (explode(',', (string) ($_GET['students'] ?? '')) as $extra) if ((int) $extra) $ids[] = (int) $extra;
     $ids = array_values(array_unique($ids));
 
-    // Fee period this payment is for — default: the month before the transfer
-    // (fees are worked out at month end, so a December transfer pays November).
+    // Fee period this payment is for — default: the transfer's own month
+    // (fees are paid in advance, so a December transfer pays December).
     $period = preg_match('/^\d{4}-\d{2}$/', $_GET['period'] ?? '') ? feeMonthStart($_GET['period'])
-            : date('Y-m-01', strtotime(date('Y-m-01', strtotime($tx['dated_on'])) . ' -1 month'));
+            : date('Y-m-01', strtotime($tx['dated_on']));
     $periodOpts = [];
     for ($k = -12; $k <= 2; $k++) $periodOpts[] = date('Y-m-01', strtotime(date('Y-m-01', strtotime($tx['dated_on'])) . " $k month"));
     if (!in_array($period, $periodOpts, true)) $periodOpts[] = $period;
@@ -126,7 +126,7 @@ if (isset($_GET['alloc'])) {
         foreach ($sq->fetchAll() as $s) $stu[(int) $s['id']] = $s;
     }
     $withOpen = array_unique(array_map(fn($m) => (int) $m['student_id'], $months));
-    $allActive = $db->query("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name FROM students WHERE status = 'active' ORDER BY student_ref")->fetchAll();
+    $allActive = $db->query("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name, centre FROM students WHERE status = 'active' ORDER BY student_ref")->fetchAll();
 
     $remaining = round((float) $tx['amount'], 2);
     $payerName = trim(explode('//', (string) ($tx['description'] ?? ''))[0]);
@@ -218,13 +218,22 @@ if (isset($_GET['alloc'])) {
       <?php endif; ?>
 
       <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
-        <label class="small fw-600 mb-0">Add another student:</label>
-        <select class="form-select form-select-sm js-alloc-add" style="max-width:280px;">
-          <option value="">Choose…</option>
-          <?php foreach ($allActive as $s): if (isset($stu[(int) $s['id']])) continue; ?>
-            <option value="<?= (int) $s['id'] ?>"><?= h($s['student_ref'] . ' — ' . $s['name']) ?></option>
-          <?php endforeach; ?>
-        </select>
+        <label class="small fw-600 mb-0" for="allocSearch">Add another student:</label>
+        <div class="position-relative" style="width:320px;max-width:100%;">
+          <div class="input-group input-group-sm">
+            <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+            <input type="search" id="allocSearch" class="form-control js-alloc-search" placeholder="Search name or TPA ref (e.g. 2551)…" autocomplete="off">
+          </div>
+          <div class="list-group position-absolute w-100 shadow-sm js-alloc-results" style="z-index:1060;max-height:260px;overflow-y:auto;display:none;">
+            <?php foreach ($allActive as $s): if (isset($stu[(int) $s['id']])) continue; ?>
+              <button type="button" class="list-group-item list-group-item-action py-1 small js-alloc-add-btn" data-sid="<?= (int) $s['id'] ?>"
+                      data-text="<?= h(strtolower($s['student_ref'] . ' ' . preg_replace('/[^a-z0-9]/i', '', $s['student_ref']) . ' ' . $s['name'])) ?>" style="display:none;">
+                <span class="badge bg-light text-dark border me-1"><?= h($s['student_ref']) ?></span><?= h($s['name']) ?><?php if ($s['centre']): ?> <span class="text-muted">· <?= h($s['centre']) ?></span><?php endif; ?>
+              </button>
+            <?php endforeach; ?>
+            <div class="list-group-item small text-muted js-alloc-noresults" style="display:none;">No matching active student</div>
+          </div>
+        </div>
         <?php foreach ($stu as $sid => $s): if (in_array($sid, $withOpen, true)) continue; ?>
           <span class="badge bg-light text-muted border" title="No unpaid months"><?= h($s['student_ref']) ?>: nothing owed</span>
         <?php endforeach; ?>
@@ -391,7 +400,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $total += $amt;
             }
             // Months with no fee entered yet for the chosen period: create them now
-            $period = feeMonthStart(preg_match('/^\d{4}-\d{2}$/', $_POST['period'] ?? '') ? $_POST['period'] : date('Y-m', strtotime('first day of last month')));
+            $period = feeMonthStart(preg_match('/^\d{4}-\d{2}$/', $_POST['period'] ?? '') ? $_POST['period'] : date('Y-m'));
             $newFees = [];
             foreach ((array) ($_POST['newalloc'] ?? []) as $sid => $amt) {
                 $amt = round((float) $amt, 2);
@@ -711,6 +720,34 @@ function applyBankTxFilters() {
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
   });
 
+  // Student search (Add another student)
+  body.addEventListener('input', e => {
+    if (!e.target.classList.contains('js-alloc-search')) return;
+    const box = body.querySelector('.js-alloc-results');
+    const terms = e.target.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    let shown = 0;
+    box.querySelectorAll('.js-alloc-add-btn').forEach(b => {
+      const ok = terms.length && shown < 30 && terms.every(t => b.dataset.text.includes(t));
+      b.style.display = ok ? '' : 'none';
+      if (ok) shown++;
+    });
+    box.querySelector('.js-alloc-noresults').style.display = terms.length && !shown ? '' : 'none';
+    box.style.display = terms.length ? '' : 'none';
+  });
+  body.addEventListener('keydown', e => {
+    if (e.target.classList.contains('js-alloc-search') && e.key === 'Enter') {
+      e.preventDefault();
+      const first = [...body.querySelectorAll('.js-alloc-add-btn')].find(b => b.style.display !== 'none');
+      if (first) first.click();
+    }
+  });
+  body.addEventListener('click', e => {
+    const b = e.target.closest('.js-alloc-add-btn');
+    if (!b) return;
+    const form = document.getElementById('allocForm');
+    load(currentTx, [form.dataset.students, b.dataset.sid].filter(Boolean).join(','), form.querySelector('.js-alloc-period').value);
+  });
+
   body.addEventListener('input', e => { if (e.target.classList.contains('js-fee-input')) {
     const tr = e.target.closest('tr'), amt = tr.querySelector('.js-alloc-amt');
     const fee = parseFloat(e.target.value) || 0, paid = parseFloat(e.target.dataset.paid) || 0;
@@ -737,8 +774,6 @@ function applyBankTxFilters() {
         amt.value = Math.min(parseFloat(amt.dataset.balance), left).toFixed(2);
       }
       recalc();
-    } else if (e.target.classList.contains('js-alloc-add') && e.target.value) {
-      load(currentTx, [form.dataset.students, e.target.value].filter(Boolean).join(','), form.querySelector('.js-alloc-period').value);
     } else if (e.target.classList.contains('js-alloc-period')) {
       load(currentTx, form.dataset.students, e.target.value);
     } else if (e.target.classList.contains('js-credit-student')) {
