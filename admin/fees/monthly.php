@@ -167,11 +167,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                    ->execute([generateInvoiceNumber(), $studentId, $expected, $expected, feeMonthLabel($fm), $fm, feeMonthDueDate($fm), currentUserId() ?: null]);
                 $invId = (int) $db->lastInsertId();
             }
+            $ref = mb_substr(trim((string) ($_POST['reference'] ?? '')), 0, 100);
             applyFeeAllocations($db, [[$invId, $amount]], $date, $method, null,
-                                $note !== '' ? $note : (feePaymentMethods()[$method] . ' payment'), currentUserId() ?: null);
+                                $note !== '' ? $note : (feePaymentMethods()[$method] . ' payment'), currentUserId() ?: null, 0, null, $ref !== '' ? $ref : null);
             $db->commit();
             logActivity('payment_recorded', "Recorded £" . number_format($amount, 2) . ' (' . feePaymentMethods()[$method] . ') for ' . feeMonthLabel($fm) . " fee, student #{$studentId}");
             monthlyJson(['ok' => true, 'message' => 'Payment of £' . number_format($amount, 2) . ' recorded for ' . feeMonthLabel($fm) . '.']);
+        }
+
+        if ($action === 'move_payment' || $action === 'delete_payment') {
+            $pid = (int) ($_POST['payment_id'] ?? 0);
+            $pq = $db->prepare('SELECT p.*, i.billing_month FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id WHERE p.id = ?');
+            $pq->execute([$pid]);
+            $pay = $pq->fetch();
+            if (!$pay) monthlyJson(['ok' => false, 'error' => 'Payment not found.'], 404);
+            $db->beginTransaction();
+            if ($action === 'move_payment') {
+                $to = (string) ($_POST['to_month'] ?? '');
+                if (!preg_match('/^\d{4}-\d{2}$/', $to)) { $db->rollBack(); monthlyJson(['ok' => false, 'error' => 'Choose a month.'], 422); }
+                $exp = trim((string) ($_POST['expected'] ?? ''));
+                $msg = moveFeePayment($db, $pid, $to, $exp !== '' ? (float) $exp : null);
+            } else {
+                if ($pay['bank_transaction_id']) { $db->rollBack(); monthlyJson(['ok' => false, 'error' => 'This came from a bank transfer — use "Undo match" on Bank Transactions, or move it to another month.'], 422); }
+                $db->prepare('DELETE FROM payments WHERE id = ?')->execute([$pid]);
+                if ($pay['invoice_id']) recalcInvoiceStatus($db, (int) $pay['invoice_id']);
+                $msg = 'Deleted £' . number_format((float) $pay['amount'], 2) . ' ' . (feePaymentMethods()[$pay['method']] ?? $pay['method']) . ' payment of ' . formatDate($pay['payment_date']);
+            }
+            $db->commit();
+            logActivity($action === 'move_payment' ? 'payment_moved' : 'payment_deleted', "Payment #{$pid} (student #{$pay['student_id']}): {$msg}");
+            monthlyJson(['ok' => true, 'message' => $msg . '.']);
         }
 
         // Remaining actions act on one existing fee record
@@ -190,8 +214,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!isset(feePaymentMethods()[$method])) $method = 'cash';
             $note = trim((string) ($_POST['note'] ?? ''));
             $db->beginTransaction();
+            $ref = mb_substr(trim((string) ($_POST['reference'] ?? '')), 0, 100);
             applyFeeAllocations($db, [[(int) $inv['id'], $amount]], $date, $method, null,
-                                $note !== '' ? $note : 'Recorded on Monthly Fees', currentUserId() ?: null);
+                                $note !== '' ? $note : 'Recorded on Monthly Fees', currentUserId() ?: null, 0, null, $ref !== '' ? $ref : null);
             $db->commit();
             logActivity('payment_recorded', "Recorded £" . number_format($amount, 2) . " ({$method}) against {$inv['period_label']} fee for student #{$inv['student_id']}");
             monthlyJson(['ok' => true]);
@@ -375,6 +400,23 @@ if (($_GET['lookup'] ?? '') === '1') {
                    : ['exists' => false, 'last' => (float) ($p->fetchColumn() ?: 0)]);
 }
 
+// Payments counted against one fee month (Payments popup)
+if (isset($_GET['payments'])) {
+    $q = $db->prepare("SELECT p.id, p.amount, p.payment_date, p.method, p.reference, p.notes, p.bank_transaction_id,
+                              bt.transaction_id, bt.freeagent_url, bt.description AS bank_desc
+                       FROM payments p LEFT JOIN bank_transactions bt ON bt.id = p.bank_transaction_id
+                       WHERE p.invoice_id = ? ORDER BY p.payment_date, p.id");
+    $q->execute([(int) $_GET['payments']]);
+    $out = [];
+    foreach ($q->fetchAll() as $p) {
+        $out[] = ['id' => (int) $p['id'], 'amount' => (float) $p['amount'], 'date' => formatDate($p['payment_date']),
+                  'method' => feePaymentMethods()[$p['method']] ?? ucfirst($p['method']),
+                  'ref' => $p['bank_transaction_id'] ? (bankTxRef($p) ?: $p['reference']) : $p['reference'],
+                  'bank' => (bool) $p['bank_transaction_id'], 'note' => $p['bank_desc'] ?: $p['notes']];
+    }
+    monthlyJson(['payments' => $out]);
+}
+
 if (($_GET['summary'] ?? '') === '1') {
     echo renderMonthlySummary(monthlySummary($db, $monthStart, $prevMonth), $monthLabel, $dueDate, $_GET['status'] ?? '');
     exit;
@@ -463,6 +505,9 @@ if (($_GET['ajax'] ?? '') === '1' || ($_GET['export'] ?? '') === 'csv') {
             if ($hasFee) {
                 $data = ' data-invoice="' . (int) $r['invoice_id'] . '" data-name="' . h($r['student_name'] . ' (' . $r['student_ref'] . ')') . '"'
                       . ' data-expected="' . h($r['amount_due']) . '" data-paid="' . h($paid) . '" data-balance="' . h(max(0, $bal)) . '"';
+                if ($paid > 0) {
+                    $actions .= '<button type="button" class="btn btn-sm btn-outline-dark py-0 px-2 js-payments"' . $data . ' title="See / correct payments (move to another month, delete)"><i class="bi bi-list-check"></i></button>';
+                }
                 if ($bal > 0.005) {
                     $actions .= '<button type="button" class="btn btn-sm btn-success py-0 px-2 js-pay"' . $data . ' title="Record cash / manual payment"><i class="bi bi-cash"></i></button>';
                     if ($paid > 0) $actions .= '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 js-writeoff"' . $data . ' title="Accept the difference and close this month">Write off</button>';
@@ -672,7 +717,8 @@ $ym = fn($d) => substr($d, 0, 7);
           <div class="col-6"><label class="form-label small fw-600">Date received</label><input type="date" name="payment_date" class="form-control" value="<?= date('Y-m-d') ?>" required></div>
           <div class="col-6"><label class="form-label small fw-600">Method</label>
             <select name="method" class="form-select"><?php foreach (feePaymentMethods() as $k => $l): ?><option value="<?= $k ?>" <?= $k === 'cash' ? 'selected' : '' ?>><?= h($l) ?></option><?php endforeach; ?></select></div>
-          <div class="col-6"><label class="form-label small fw-600">Note</label><input type="text" name="note" class="form-control" maxlength="200" placeholder="optional"></div>
+          <div class="col-6"><label class="form-label small fw-600">Transfer / receipt no.</label><input type="text" name="reference" class="form-control" maxlength="100" placeholder="optional"></div>
+          <div class="col-12"><label class="form-label small fw-600">Note</label><input type="text" name="note" class="form-control" maxlength="200" placeholder="optional"></div>
         </div>
         <div class="form-text">Bank transfers are best matched from <a href="bank-transactions.php">Bank Transactions</a> so they're linked to the statement line.</div>
       </div>
@@ -711,11 +757,25 @@ $ym = fn($d) => substr($d, 0, 7);
             <input type="number" step="0.01" min="0" name="expected" class="form-control"><div class="form-text">No fee entered for this month yet.</div></div>
           <div class="col-6"><label class="form-label small fw-600">Amount received (£)</label><input type="number" step="0.01" min="0.01" name="amount" class="form-control" required></div>
           <div class="col-6"><label class="form-label small fw-600">Date received</label><input type="date" name="payment_date" class="form-control" value="<?= date('Y-m-d') ?>" required></div>
-          <div class="col-12"><label class="form-label small fw-600">Note</label><input type="text" name="note" class="form-control" maxlength="200" placeholder="optional — e.g. receipt no., deposited at Barclays Romford"></div>
+          <div class="col-6"><label class="form-label small fw-600">Transfer / receipt no.</label><input type="text" name="reference" class="form-control" maxlength="100" placeholder="optional"></div>
+          <div class="col-6"><label class="form-label small fw-600">Note</label><input type="text" name="note" class="form-control" maxlength="200" placeholder="optional — e.g. deposited at Barclays Romford"></div>
         </div>
       </div>
       <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-success">Save payment</button></div>
     </form>
+  </div>
+</div>
+
+<!-- Payments for one month: move / delete -->
+<div class="modal fade" id="paymentsModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title"><i class="bi bi-list-check me-2"></i>Payments — <span class="js-pm-title"></span></h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div class="small text-muted mb-2">Counted for the wrong month? Choose the right month and press <strong>Move</strong>. Cash / ATM entries made by mistake can be deleted; bank transfers can be undone on <a href="bank-transactions.php?status=matched">Bank Transactions → Matched</a>.</div>
+        <div class="js-pm-body"></div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -859,6 +919,63 @@ $extra_js = <<<JS
   });
   submitModal(payForm, payModal, 'record_payment');
   submitModal(woForm, woModal, 'writeoff');
+
+  // Payments popup: move to another month / delete
+  const pmModal = document.getElementById('paymentsModal'), pmBody = pmModal.querySelector('.js-pm-body');
+  const monthOptions = (selected) => {
+    let html = '';
+    const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + 3);
+    for (let i = 0; i < 18; i++) {
+      const v = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      html += '<option value="' + v + '"' + (v === selected ? ' selected' : '') + '>' + d.toLocaleString('en-GB', { month: 'short', year: 'numeric' }) + '</option>';
+      d.setMonth(d.getMonth() - 1);
+    }
+    return html;
+  };
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const loadPayments = (inv) => {
+    pmBody.innerHTML = '<div class="text-center py-4"><div class="spinner-border spinner-border-sm"></div></div>';
+    fetch('monthly.php?' + new URLSearchParams({ payments: inv, m: MONTH })).then(r => r.json()).then(d => {
+      if (!d.payments.length) { pmBody.innerHTML = '<div class="text-muted small">No payments for this month.</div>'; return; }
+      pmBody.innerHTML = '<table class="table table-sm align-middle mb-0" style="font-size:.86rem;"><thead class="table-light"><tr><th>Date</th><th class="text-end">Amount</th><th>How</th><th>Transfer / ref no.</th><th>Move to</th><th></th></tr></thead><tbody>'
+        + d.payments.map(p => '<tr data-pid="' + p.id + '"><td class="text-nowrap">' + esc(p.date) + '</td><td class="text-end fw-600">' + money(p.amount) + '</td>'
+          + '<td>' + esc(p.method) + (p.note ? '<div class="small text-muted text-truncate" style="max-width:180px;" title="' + esc(p.note) + '">' + esc(p.note) + '</div>' : '') + '</td>'
+          + '<td class="font-monospace small">' + (esc(p.ref) || '<span class="text-muted">—</span>') + '</td>'
+          + '<td><div class="d-flex gap-1"><select class="form-select form-select-sm js-pm-month" style="width:110px;">' + monthOptions(MONTH) + '</select>'
+          + '<button type="button" class="btn btn-sm btn-primary js-pm-move">Move</button></div></td>'
+          + '<td class="text-end">' + (p.bank ? '<span class="badge bg-light text-muted border" title="From a bank transfer">bank</span>'
+              : '<button type="button" class="btn btn-sm btn-outline-danger js-pm-delete" title="Delete this payment"><i class="bi bi-trash"></i></button>') + '</td></tr>').join('')
+        + '</tbody></table>';
+    });
+  };
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.js-payments');
+    if (!b) return;
+    pmModal.dataset.invoice = b.dataset.invoice;
+    pmModal.querySelector('.js-pm-title').textContent = b.dataset.name;
+    loadPayments(b.dataset.invoice);
+    bootstrap.Modal.getOrCreateInstance(pmModal).show();
+  });
+  pmBody.addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-pid]');
+    if (!tr) return;
+    if (e.target.closest('.js-pm-move')) {
+      const to = tr.querySelector('.js-pm-month').value;
+      if (to === MONTH) { toast('Choose a different month to move it to.', false); return; }
+      const label = tr.querySelector('.js-pm-month').selectedOptions[0].text;
+      if (!confirm('Move this payment to ' + label + '? If no fee is entered for ' + label + ' yet, it is created with the same expected amount as this month.')) return;
+      post({ action: 'move_payment', payment_id: tr.dataset.pid, to_month: to }).then(res => {
+        toast(res.ok ? res.message : (res.error || 'Could not move'), res.ok);
+        if (res.ok) { loadPayments(pmModal.dataset.invoice); refresh(); }
+      });
+    } else if (e.target.closest('.js-pm-delete')) {
+      if (!confirm('Delete this payment? Use this only for an entry made by mistake.')) return;
+      post({ action: 'delete_payment', payment_id: tr.dataset.pid }).then(res => {
+        toast(res.ok ? res.message : (res.error || 'Could not delete'), res.ok);
+        if (res.ok) { loadPayments(pmModal.dataset.invoice); refresh(); }
+      });
+    }
+  });
 
   // Record any payment (choose student + month)
   const anyModal = document.getElementById('anyPayModal'), anyForm = document.getElementById('anyPayForm');

@@ -214,3 +214,114 @@ function feePaymentMethods(): array {
         'other'  => 'Other',
     ];
 }
+
+// The bank's unique number for a transfer: the feed's transaction id, else
+// FreeAgent's own id for the line (last part of its URL).
+function bankTxRef(array $tx): string {
+    $id = trim((string) ($tx['transaction_id'] ?? ''));
+    if ($id !== '') return $id;
+    $url = (string) ($tx['freeagent_url'] ?? '');
+    return $url !== '' && preg_match('~/(\d+)$~', $url, $m) ? 'FA-' . $m[1] : '';
+}
+
+// Remember which student kept a transfer's left-over credit (migration 010;
+// silently skipped if that hasn't been run yet).
+function bankTxRecordCredit(PDO $db, int $txId, ?int $studentId, float $amount): void {
+    try {
+        $db->prepare('UPDATE bank_transactions SET credit_student_id = ?, credit_amount = ? WHERE id = ?')
+           ->execute([$studentId ?: null, round(max(0, $amount), 2), $txId]);
+    } catch (Throwable $e) { /* columns not there yet */ }
+}
+
+/**
+ * Undo a bank match: delete the payments it created, take back any credit it
+ * gave, recalculate those months and put the transfer back in "Needs review".
+ * Returns a short description of what was undone. Caller handles the DB transaction.
+ */
+function bankTxUnmatch(PDO $db, int $txId): string {
+    $tx = $db->prepare('SELECT * FROM bank_transactions WHERE id = ?');
+    $tx->execute([$txId]);
+    $tx = $tx->fetch();
+    if (!$tx || $tx['status'] !== 'matched') throw new RuntimeException('This transaction is not matched.');
+
+    $pq = $db->prepare("SELECT p.id, p.invoice_id, p.student_id, p.amount, s.student_ref, i.billing_month
+                        FROM payments p LEFT JOIN students s ON s.id = p.student_id LEFT JOIN invoices i ON i.id = p.invoice_id
+                        WHERE p.bank_transaction_id = ?" . (!empty($tx['matched_payment_id']) ? ' OR p.id = ' . (int) $tx['matched_payment_id'] : ''));
+    $pq->execute([$txId]);
+    $pays = $pq->fetchAll();
+
+    $parts = [];
+    $allocated = 0.0;
+    // Month records this match created (within seconds of it) that end up with
+    // no payments are removed too, so a wrong month doesn't stay behind as owed.
+    $created = $db->prepare("SELECT i.id FROM invoices i WHERE i.id = ? AND ? IS NOT NULL
+                               AND i.created_at BETWEEN DATE_SUB(?, INTERVAL 10 SECOND) AND DATE_ADD(?, INTERVAL 10 SECOND)
+                               AND i.written_off = 0 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.invoice_id = i.id)");
+    foreach ($pays as $p) {
+        $db->prepare('DELETE FROM payments WHERE id = ?')->execute([$p['id']]);
+        $allocated += (float) $p['amount'];
+        $label = $p['student_ref'] . ' ' . ($p['billing_month'] ? date('M Y', strtotime($p['billing_month'])) : '') . ' £' . number_format((float) $p['amount'], 2);
+        if ($p['invoice_id']) {
+            $created->execute([$p['invoice_id'], $tx['matched_at'], $tx['matched_at'], $tx['matched_at']]);
+            if ($created->fetchColumn()) {
+                $db->prepare('UPDATE bank_transactions SET suggested_invoice_id = NULL WHERE suggested_invoice_id = ?')->execute([$p['invoice_id']]);
+                $db->prepare('DELETE FROM invoices WHERE id = ?')->execute([$p['invoice_id']]);
+                $label .= ' (month entry removed)';
+            } else {
+                recalcInvoiceStatus($db, (int) $p['invoice_id']);
+            }
+        }
+        $parts[] = $label;
+    }
+
+    // Credit the match left on a student's balance
+    $creditAmt = round((float) $tx['amount'] - $allocated, 2);
+    $creditSid = (int) ($tx['credit_student_id'] ?? 0);
+    if ($creditAmt > 0.005 && !$creditSid) {
+        $sids = array_values(array_unique(array_map(fn($p) => (int) $p['student_id'], $pays)));
+        if (count($sids) === 1) $creditSid = $sids[0];   // older matches: only one possible student
+    }
+    $note = '';
+    if ($creditAmt > 0.005) {
+        if ($creditSid) {
+            $db->prepare('UPDATE students SET credit_balance = GREATEST(0, credit_balance - ?) WHERE id = ?')->execute([$creditAmt, $creditSid]);
+            $parts[] = '£' . number_format($creditAmt, 2) . ' credit removed';
+        } else {
+            $note = ' £' . number_format($creditAmt, 2) . ' had been kept as credit — check the student\'s credit balance.';
+        }
+    }
+
+    $db->prepare('UPDATE bank_transactions SET status = "unmatched", matched_invoice_id = NULL, matched_payment_id = NULL,
+                  matched_by = NULL, matched_at = NULL WHERE id = ?')->execute([$txId]);
+    bankTxRecordCredit($db, $txId, null, 0);
+    return ($parts ? implode(', ', $parts) : 'no payments') . '.' . $note;
+}
+
+/**
+ * Move one payment to another fee month of the same student (e.g. counted for
+ * Dec by mistake, should be Nov). Creates that month's fee if none is entered,
+ * using $expected (or the original month's fee). Caller handles the DB transaction.
+ */
+function moveFeePayment(PDO $db, int $paymentId, string $toMonth, ?float $expected = null): string {
+    $q = $db->prepare('SELECT p.*, i.billing_month, i.amount_due FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id WHERE p.id = ?');
+    $q->execute([$paymentId]);
+    $p = $q->fetch();
+    if (!$p) throw new RuntimeException('Payment not found.');
+    $toMonth = feeMonthStart($toMonth);
+    if ($p['billing_month'] === $toMonth) throw new RuntimeException('The payment is already counted for ' . feeMonthLabel($toMonth) . '.');
+
+    $ex = $db->prepare("SELECT id FROM invoices WHERE student_id = ? AND billing_month = ? AND status NOT IN ('cancelled','refunded') ORDER BY id DESC LIMIT 1");
+    $ex->execute([$p['student_id'], $toMonth]);
+    $toId = (int) $ex->fetchColumn();
+    if (!$toId) {
+        $fee = round($expected !== null && $expected > 0 ? $expected : ((float) $p['amount_due'] ?: (float) $p['amount']), 2);
+        $db->prepare("INSERT INTO invoices (invoice_number, student_id, amount, discount, amount_due, period_label, billing_month, due_date, status, created_by)
+                      VALUES (?,?,?,0,?,?,?,?,'unpaid',?)")
+           ->execute([generateInvoiceNumber(), $p['student_id'], $fee, $fee, feeMonthLabel($toMonth), $toMonth, feeMonthDueDate($toMonth), currentUserId() ?: null]);
+        $toId = (int) $db->lastInsertId();
+    }
+    $db->prepare('UPDATE payments SET invoice_id = ? WHERE id = ?')->execute([$toId, $paymentId]);
+    if ($p['invoice_id']) recalcInvoiceStatus($db, (int) $p['invoice_id']);
+    recalcInvoiceStatus($db, $toId);
+    return '£' . number_format((float) $p['amount'], 2) . ' moved from ' . ($p['billing_month'] ? feeMonthLabel($p['billing_month']) : 'its old record') . ' to ' . feeMonthLabel($toMonth);
+}

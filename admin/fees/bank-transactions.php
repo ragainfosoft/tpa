@@ -126,6 +126,18 @@ if (isset($_GET['alloc'])) {
         foreach ($sq->fetchAll() as $s) $stu[(int) $s['id']] = $s;
     }
     $withOpen = array_unique(array_map(fn($m) => (int) $m['student_id'], $months));
+    // Chosen month already fully paid (e.g. weekly payers) — still listed so
+    // another payment can be added by raising the expected fee.
+    $paidPeriod = [];
+    if ($stu) {
+        $in = implode(',', array_fill(0, count($stu), '?'));
+        $pq = $db->prepare("SELECT i.id, i.student_id, i.amount_due, COALESCE(pp.paid,0) AS paid, " . FEE_BALANCE_SQL . " AS balance
+                            FROM invoices i " . FEE_PAID_JOIN . "
+                            WHERE i.student_id IN ($in) AND i.billing_month = ? AND i.status NOT IN ('cancelled','refunded','draft')
+                            HAVING balance <= 0.005");
+        $pq->execute(array_merge(array_keys($stu), [$period]));
+        foreach ($pq->fetchAll() as $r) $paidPeriod[(int) $r['student_id']] = $r;
+    }
     $allActive = $db->query("SELECT id, student_ref, CONCAT(first_name,' ',last_name) AS name, centre FROM students WHERE status = 'active' ORDER BY student_ref")->fetchAll();
 
     $remaining = round((float) $tx['amount'], 2);
@@ -141,7 +153,7 @@ if (isset($_GET['alloc'])) {
       <input type="hidden" name="action" value="allocate">
       <div class="p-3 rounded mb-3" style="background:#f6f8fb;">
         <div class="d-flex justify-content-between flex-wrap gap-2">
-          <div><div class="small text-muted"><?= formatDate($tx['dated_on']) ?></div><div class="fw-600"><?= h($tx['description'] ?? '') ?></div></div>
+          <div><div class="small text-muted"><?= formatDate($tx['dated_on']) ?><?php if ($ref = bankTxRef($tx)): ?> · Transfer no. <span class="font-monospace text-dark"><?= h($ref) ?></span><?php endif; ?></div><div class="fw-600"><?= h($tx['description'] ?? '') ?></div></div>
           <div class="text-end"><div class="small text-muted">Transfer</div><div class="fs-5 fw-700 text-success"><?= formatMoney($tx['amount']) ?></div></div>
         </div>
       </div>
@@ -154,7 +166,7 @@ if (isset($_GET['alloc'])) {
         <span class="small text-muted">Filled first; tick other months below if it also covers them.</span>
       </div>
 
-      <?php if (!$months && !$newRows): ?>
+      <?php if (!$months && !$newRows && !$paidPeriod): ?>
         <div class="alert alert-light border small">No unpaid months found<?= $stu ? ' for ' . h(implode(', ', array_map(fn($s) => $s['student_ref'], $stu))) : '' ?>.
           Add a student below, or keep the money as credit.</div>
       <?php else: ?>
@@ -174,6 +186,10 @@ if (isset($_GET['alloc'])) {
               $periodRows[] = ['sid' => $sid, 'ref' => $sr['student_ref'], 'name' => $sr['name'], 'inv' => 0,
                                'fee' => (float) $sr['last_fee'], 'paid' => 0.0, 'bal' => null];
           }
+          foreach ($paidPeriod as $sid => $pr) {
+              $periodRows[] = ['sid' => $sid, 'ref' => $stu[$sid]['student_ref'], 'name' => $stu[$sid]['name'], 'inv' => (int) $pr['id'],
+                               'fee' => (float) $pr['amount_due'], 'paid' => (float) $pr['paid'], 'bal' => 0.0, 'full' => true];
+          }
           usort($periodRows, fn($a, $b) => [in_array($a['sid'], $directIds, true) ? 0 : 1, $a['ref']] <=> [in_array($b['sid'], $directIds, true) ? 0 : 1, $b['ref']]);
           foreach ($periodRows as $pr):
             $isNew = $pr['inv'] === 0;
@@ -181,11 +197,12 @@ if (isset($_GET['alloc'])) {
             $pre = min($cap, max(0, $remaining)); $remaining = round($remaining - $pre, 2);
             $feeName = $isNew ? "newfee[{$pr['sid']}]" : "setfee[{$pr['inv']}]";
             $amtName = $isNew ? "newalloc[{$pr['sid']}]" : "alloc[{$pr['inv']}]"; ?>
-          <tr class="table-warning-subtle">
+          <tr class="table-warning-subtle" data-sid="<?= $pr['sid'] ?>">
             <td><input type="checkbox" class="form-check-input js-alloc-check" <?= $pre > 0 ? 'checked' : '' ?>></td>
             <td class="text-nowrap"><span class="badge bg-light text-dark border"><?= h($pr['ref']) ?></span> <?= h($pr['name']) ?>
               <?php if ($directIds && !in_array($pr['sid'], $directIds, true)): ?><span class="badge bg-info-subtle text-info-emphasis">sibling</span><?php endif; ?></td>
-            <td class="text-nowrap fw-700"><?= h($periodLabel) ?><?php if ($isNew): ?> <span class="badge bg-warning-subtle text-warning-emphasis" title="No fee entered for this month yet">new</span><?php endif; ?></td>
+            <td class="text-nowrap fw-700"><?= h($periodLabel) ?><?php if ($isNew): ?> <span class="badge bg-warning-subtle text-warning-emphasis" title="No fee entered for this month yet">new</span><?php endif; ?>
+              <?php if (!empty($pr['full'])): ?><div class="small fw-400 text-success">Paid <?= formatMoney($pr['paid']) ?> already — to add this payment, raise Expected</div><?php endif; ?></td>
             <td class="text-end"><div class="input-group input-group-sm ms-auto" style="width:115px;"><span class="input-group-text px-2">£</span>
               <input type="number" step="0.01" min="0" class="form-control js-fee-input" name="<?= $feeName ?>" data-paid="<?= $pr['paid'] ?>"
                      value="<?= $pr['fee'] > 0 ? number_format($pr['fee'], 2, '.', '') : '' ?>"
@@ -225,16 +242,16 @@ if (isset($_GET['alloc'])) {
             <input type="search" id="allocSearch" class="form-control js-alloc-search" placeholder="Search name or TPA ref (e.g. 2551)…" autocomplete="off">
           </div>
           <div class="list-group position-absolute w-100 shadow-sm js-alloc-results" style="z-index:1060;max-height:260px;overflow-y:auto;display:none;">
-            <?php foreach ($allActive as $s): if (isset($stu[(int) $s['id']])) continue; ?>
-              <button type="button" class="list-group-item list-group-item-action py-1 small js-alloc-add-btn" data-sid="<?= (int) $s['id'] ?>"
+            <?php foreach ($allActive as $s): $loaded = isset($stu[(int) $s['id']]); ?>
+              <button type="button" class="list-group-item list-group-item-action py-1 small js-alloc-add-btn" data-sid="<?= (int) $s['id'] ?>" <?= $loaded ? 'data-loaded="1"' : '' ?>
                       data-text="<?= h(strtolower($s['student_ref'] . ' ' . preg_replace('/[^a-z0-9]/i', '', $s['student_ref']) . ' ' . $s['name'])) ?>" style="display:none;">
-                <span class="badge bg-light text-dark border me-1"><?= h($s['student_ref']) ?></span><?= h($s['name']) ?><?php if ($s['centre']): ?> <span class="text-muted">· <?= h($s['centre']) ?></span><?php endif; ?>
+                <span class="badge bg-light text-dark border me-1"><?= h($s['student_ref']) ?></span><?= h($s['name']) ?><?php if ($s['centre']): ?> <span class="text-muted">· <?= h($s['centre']) ?></span><?php endif; ?><?php if ($loaded): ?> <span class="badge bg-success-subtle text-success-emphasis">listed above</span><?php endif; ?>
               </button>
             <?php endforeach; ?>
             <div class="list-group-item small text-muted js-alloc-noresults" style="display:none;">No matching active student</div>
           </div>
         </div>
-        <?php foreach ($stu as $sid => $s): if (in_array($sid, $withOpen, true)) continue; ?>
+        <?php foreach ($stu as $sid => $s): if (in_array($sid, $withOpen, true) || isset($paidPeriod[$sid]) || (int) $s['has_period'] === 0) continue; ?>
           <span class="badge bg-light text-muted border" title="No unpaid months"><?= h($s['student_ref']) ?>: nothing owed</span>
         <?php endforeach; ?>
       </div>
@@ -289,8 +306,18 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
     $allowedFilters = ['unmatched', 'matched', 'ignored', 'money_out'];
     if (!in_array($filter, $allowedFilters, true)) $filter = 'unmatched';
 
-    $where  = 'bt.dated_on BETWEEN ? AND ?';
-    $params = [$dateFrom, $dateTo];
+    $q = trim((string) ($_GET['q'] ?? ''));
+    if ($q !== '') {
+        // Searching (transfer no., name, amount, TPA ref) looks at every date
+        $like = '%' . $q . '%';
+        $where  = "(bt.transaction_id LIKE ? OR bt.description LIKE ? OR bt.freeagent_url LIKE ? OR CAST(bt.amount AS CHAR) LIKE ?
+                    OR EXISTS (SELECT 1 FROM payments xp JOIN students xs ON xs.id = xp.student_id
+                               WHERE xp.bank_transaction_id = bt.id AND (xs.student_ref LIKE ? OR CONCAT(xs.first_name,' ',xs.last_name) LIKE ?)))";
+        $params = [$like, $like, '%/' . ltrim(preg_replace('/^FA-/i', '', $q)), $q . '%', $like, $like];
+    } else {
+        $where  = 'bt.dated_on BETWEEN ? AND ?';
+        $params = [$dateFrom, $dateTo];
+    }
     if ($filter === 'money_out') {
         $where .= ' AND bt.amount < 0';
     } else {
@@ -311,7 +338,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
          LEFT JOIN invoices mi ON mi.id = bt.matched_invoice_id
          WHERE $where",
         $params,
-        ['bt.id', 'bt.dated_on', 'bt.amount', 'bt.description'],
+        ['bt.id', 'bt.dated_on', 'bt.amount', 'bt.description', 'bt.id', 'bt.id'],
         function (array $r) use ($filter, $db): array {
             $isExpense = (float) $r['amount'] < 0;
             $amountCell = '<span class="fw-700 ' . ($isExpense ? 'text-danger' : 'text-success') . '">' . formatMoney($r['amount']) . '</span>';
@@ -327,11 +354,13 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                 $matchCell = '<span class="text-muted">—</span>';
             }
 
+            $ref = bankTxRef($r);
             $row = [
                 (string) $r['id'],
                 '<span class="text-nowrap">' . formatDate($r['dated_on']) . '</span>',
                 $amountCell,
-                '<span class="text-muted">' . h($r['description'] ?? '') . '</span>',
+                '<span class="text-muted">' . h($r['description'] ?? '') . '</span>'
+                  . ($ref !== '' ? '<div class="small text-nowrap"><i class="bi bi-hash text-muted"></i><span class="font-monospace user-select-all" title="Bank transfer no.">' . h($ref) . '</span></div>' : ''),
                 $matchCell,
             ];
 
@@ -349,6 +378,15 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                     . '<input type="hidden" name="tx_id" value="' . (int) $r['id'] . '">'
                     . '<button type="submit" name="action" value="ignore" class="btn btn-sm btn-outline-secondary py-0" style="font-size:.78rem;" data-confirm="Ignore this transaction? It won\'t be suggested again.">Ignore</button>'
                     . '</form></div>' . $hint;
+            } elseif ($filter === 'matched' || $filter === 'ignored') {
+                $isM = $filter === 'matched';
+                $row[] = '<form method="POST" class="d-inline" data-no-ajax="1">'
+                    . '<input type="hidden" name="csrf_token" value="' . h(csrfToken()) . '">'
+                    . '<input type="hidden" name="tx_id" value="' . (int) $r['id'] . '">'
+                    . '<button type="submit" name="action" value="' . ($isM ? 'unmatch' : 'restore') . '" class="btn btn-sm btn-outline-danger py-0 text-nowrap" style="font-size:.78rem;" data-confirm="'
+                    . ($isM ? 'Undo this match? The payments it recorded are removed (and any credit it gave) and the transfer goes back to Needs Review so you can match it again — e.g. to the right month.'
+                            : 'Move this transaction back to Needs Review?') . '">'
+                    . '<i class="bi bi-arrow-counterclockwise me-1"></i>' . ($isM ? 'Undo match' : 'Restore') . '</button></form>';
             }
 
             return $row;
@@ -361,6 +399,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     $action = $_POST['action'] ?? '';
     $txId   = (int) ($_POST['tx_id'] ?? 0);
+
+    if ($action === 'unmatch' || $action === 'restore') {
+        try {
+            $db->beginTransaction();
+            if ($action === 'unmatch') {
+                $what = bankTxUnmatch($db, $txId);
+                $msg = 'Match undone: ' . $what . ' The transfer is back in Needs Review.';
+            } else {
+                $db->prepare('UPDATE bank_transactions SET status = "unmatched", matched_by = NULL, matched_at = NULL WHERE id = ? AND status = "ignored"')->execute([$txId]);
+                $msg = 'Transaction moved back to Needs Review.';
+            }
+            $db->commit();
+            logActivity($action === 'unmatch' ? 'bank_tx_unmatched' : 'bank_tx_restored', "Bank transaction #{$txId}: {$msg}");
+            setFlash('success', $msg);
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('danger', 'Could not undo: ' . $e->getMessage());
+        }
+        header('Location: bank-transactions.php?' . http_build_query($_GET)); exit;
+    }
 
     $tx = $db->prepare('SELECT * FROM bank_transactions WHERE id = ? AND status = "unmatched"');
     $tx->execute([$txId]); $tx = $tx->fetch();
@@ -436,7 +494,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $allocs[] = [$invId, $amt, $sid];
                 }
                 $paymentIds = applyFeeAllocations($db, array_map(fn($a) => [$a[0], $a[1]], $allocs), $tx['dated_on'], 'bacs', $txId,
-                    'Bank transfer: ' . ($tx['description'] ?? ''), currentUserId() ?: null, max(0, $credit), $creditStudent ?: null);
+                    'Bank transfer: ' . ($tx['description'] ?? ''), currentUserId() ?: null, max(0, $credit), $creditStudent ?: null,
+                    bankTxRef($tx) ?: null);
+                bankTxRecordCredit($db, $txId, $credit > 0.005 ? $creditStudent : null, max(0, $credit));
                 $db->prepare('UPDATE bank_transactions SET status = "matched", matched_invoice_id = ?, matched_payment_id = ?, matched_by = ?, matched_at = NOW() WHERE id = ?')
                    ->execute([$allocs[0][0] ?? null, $paymentIds[0] ?? null, currentUserId() ?: null, $txId]);
 
@@ -600,6 +660,13 @@ require_once __DIR__ . '/../includes/header.php';
   </div>
 </div>
 
+<div class="mb-2" style="max-width:520px;">
+  <div class="input-group input-group-sm">
+    <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+    <input type="search" data-dt-filter="q" class="form-control" placeholder="Search transfer no., payer name, amount or TPA ID — all dates">
+  </div>
+</div>
+
 <ul class="nav nav-tabs mb-3">
   <?php foreach (['unmatched'=>'Needs Review','matched'=>'Matched','ignored'=>'Ignored','money_out'=>'Money Out'] as $k=>$label): ?>
     <li class="nav-item">
@@ -620,7 +687,7 @@ require_once __DIR__ . '/../includes/header.php';
         <th>Amount</th>
         <th>Bank Description</th>
         <th>Suggested Match</th>
-        <?php if ($filter === 'unmatched'): ?><th class="pe-3">Action</th><?php endif; ?>
+        <?php if (in_array($filter, ['unmatched', 'matched', 'ignored'], true)): ?><th class="pe-3 no-sort">Action</th><?php endif; ?>
       </tr>
     </thead>
     <tbody></tbody>
@@ -745,6 +812,12 @@ function applyBankTxFilters() {
     const b = e.target.closest('.js-alloc-add-btn');
     if (!b) return;
     const form = document.getElementById('allocForm');
+    if (b.dataset.loaded) {
+      body.querySelector('.js-alloc-results').style.display = 'none';
+      const tr = form.querySelector('tr[data-sid="' + b.dataset.sid + '"]');
+      if (tr) { tr.scrollIntoView({ block: 'center' }); tr.classList.add('table-info'); setTimeout(() => tr.classList.remove('table-info'), 1500); tr.querySelector('.js-fee-input')?.focus(); }
+      return;
+    }
     load(currentTx, [form.dataset.students, b.dataset.sid].filter(Boolean).join(','), form.querySelector('.js-alloc-period').value);
   });
 
