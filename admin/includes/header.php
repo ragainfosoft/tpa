@@ -23,7 +23,7 @@ if ($role === 'teacher') {
 $_badgeCounts = [];
 try {
     $db_h = getDB();
-    $_badgeCounts['leads']     = (int)$db_h->query('SELECT COUNT(*) FROM leads WHERE status NOT IN ("enrolled","lost")')->fetchColumn();
+    $_badgeCounts['leads']     = (int)$db_h->query('SELECT COUNT(*) FROM leads WHERE status NOT IN (' . leadClosedStatusesSql() . ')')->fetchColumn();
     $_badgeCounts['fees']      = (int)$db_h->query('SELECT COUNT(*) FROM invoices WHERE status="overdue"')->fetchColumn();
     $_badgeCounts['reminders'] = (int)$db_h->query('SELECT COUNT(*) FROM invoices WHERE status IN ("unpaid","overdue") AND (reminder_sent_at IS NULL OR DATE(reminder_sent_at) < DATE_SUB(CURDATE(),INTERVAL 6 DAY))')->fetchColumn();
     $_badgeCounts['assessments'] = 0;
@@ -45,6 +45,7 @@ $menu = [
     ['icon' => 'pencil-square',   'label' => 'Homework',         'href' => SITE_URL . '/homework/index.php',           'section' => 'homework',     'roles' => ['admin','branch_manager','teacher','staff']],
     ['icon' => 'chat-dots',       'label' => 'Communication',    'href' => SITE_URL . '/communication/index.php',     'section' => 'comms',        'roles' => ['admin','staff']],
     ['icon' => 'bar-chart',       'label' => 'Reports',          'href' => SITE_URL . '/reports/index.php',           'section' => 'reports',      'roles' => ['admin','branch_manager']],
+    ['icon' => 'sliders',         'label' => 'Masters',          'href' => SITE_URL . '/settings/masters.php',        'section' => 'masters',      'roles' => ['admin']],
     ['icon' => 'gear',            'label' => 'Settings',         'href' => SITE_URL . '/settings/index.php',          'section' => 'settings',     'roles' => ['admin']],
 ];
 
@@ -69,7 +70,7 @@ $page_section = $page_section ?? '';
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <!-- Theme overrides (additive — loaded before the inline block below so existing rules still win on direct conflicts) -->
-  <link rel="stylesheet" href="<?= SITE_URL ?>/assets/css/admin-theme.css">
+  <link rel="stylesheet" href="<?= SITE_URL ?>/assets/css/admin-theme.css?v=<?= @filemtime(__DIR__ . '/../assets/css/admin-theme.css') ?: '1' ?>">
   <!-- Custom Admin CSS -->
   <style>
     :root {

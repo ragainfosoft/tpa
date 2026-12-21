@@ -76,7 +76,7 @@ $invoices = $db->prepare("
            (SELECT reference FROM payments WHERE invoice_id=i.id AND method='bacs' AND reconciled=0 LIMIT 1) AS pending_bacs_ref,
            GREATEST(i.amount_due - i.written_off - COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_id=i.id AND reconciled=1),0), 0) AS balance
     FROM invoices i
-    WHERE i.student_id=? AND i.status NOT IN ('draft','cancelled')
+    WHERE i.student_id=? AND i.status NOT IN ('draft','cancelled') AND i.amount_due > 0
     ORDER BY
         FIELD(i.status,'overdue','unpaid','partial','paid','draft','cancelled','refunded'),
         i.due_date ASC

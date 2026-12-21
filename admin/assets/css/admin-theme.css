@@ -130,6 +130,15 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   background-size: 400% 100%;
   animation: dt-shimmer 1.4s ease infinite;
 }
+/* Tables are hidden until DataTables has drawn real data (see dtSkeleton() in footer.php) */
+table.dt-table:not(.dt-ready), table.dt-table-ajax:not(.dt-ready) { visibility: hidden; }
+.dt-shell { position: relative; }
+.dt-shell:not(.dt-shell-ready) { min-height: 300px; overflow: hidden; }
+.dt-skeleton { position: absolute; inset: 0; background: #fff; z-index: 3; padding-top: 4px; }
+.dt-skeleton-head { border-bottom: 1px solid #eef0f3; margin-bottom: 4px; }
+.dt-skeleton-head .dt-skeleton-cell { height: 12px; opacity: .7; }
+.dt-skeleton-row:nth-child(odd) .dt-skeleton-cell:nth-child(2n) { flex: 1.6; }
+.dt-skeleton-row:nth-child(even) .dt-skeleton-cell:nth-child(3n) { flex: .6; }
 @keyframes dt-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 
 /* ── Toast stack ── */

@@ -28,13 +28,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (empty($errors)) {
         // 1. Create student
         $ref = generateStudentRef();
-        $db->prepare('INSERT INTO students (student_ref,first_name,last_name,dob,year_group,school,gender,centre,join_date,notes,medical_notes,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-           ->execute([$ref, trim($_POST['first_name']), trim($_POST['last_name']), $_POST['dob']?:null, $_POST['year_group'], trim($_POST['school']), $_POST['gender'], $_POST['centre'], date('Y-m-d'), trim($_POST['notes']), trim($_POST['medical_notes'] ?? '') ?: null, 'active']);
+        $v = studentFormValues($_POST + ['join_date' => date('Y-m-d'), 'status' => 'active']);
+        $db->prepare('INSERT INTO students (student_ref,first_name,last_name,dob,year_group,programme_id,school,gender,centre,join_date,notes,medical_notes,status,lead_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+           ->execute([$ref, $v['first_name'], $v['last_name'], $v['dob'], $v['year_group'], $v['programme_id'], $v['school'], $v['gender'], $v['centre'], $v['join_date'] ?? date('Y-m-d'), $v['notes'], $v['medical_notes'], 'active', $leadId]);
         $studentId = $db->lastInsertId();
 
         // 2. Create parent contact
         $db->prepare('INSERT INTO student_parents (student_id,parent_name,relationship,email,phone,whatsapp,is_primary) VALUES (?,?,?,?,?,?,1)')
-           ->execute([$studentId, trim($_POST['parent_name']), $_POST['parent_relationship'], trim($_POST['parent_email']), trim($_POST['parent_phone']), trim($_POST['parent_whatsapp'])]);
+           ->execute([$studentId, trim($_POST['parent_name']), in_array($_POST['parent_relationship'] ?? '', ['Mother','Father','Guardian','Other'], true) ? $_POST['parent_relationship'] : 'Other',
+                      trim((string) ($_POST['parent_email'] ?? '')) ?: null, trim((string) ($_POST['parent_phone'] ?? '')) ?: null, trim((string) ($_POST['parent_whatsapp'] ?? '')) ?: null]);
         $parentId = $db->lastInsertId();
 
         // 2b. Carry over any extra numbers captured on the lead as secondary
@@ -116,6 +118,7 @@ $d = [
     'school'              => '',
     'gender'              => '',
     'dob'                 => '',
+    'programme_id'        => (int) ($lead['programme_id'] ?? 0) ?: programmeFromText($lead['course_interest'] ?? ''),
 ];
 if (!empty($errors)) $d = array_merge($d, $_POST);
 
@@ -200,6 +203,11 @@ require_once __DIR__ . '/../includes/header.php';
               <option value="<?= h($c) ?>" <?= $d['centre']===$c?'selected':'' ?>><?= h($c) ?></option>
             <?php endforeach; ?>
           </select>
+        </div>
+        <div class="col-12">
+          <label class="form-label fw-600 small">Course</label>
+          <select name="programme_id" class="form-select"><?= programmeOptions((int) ($d['programme_id'] ?? 0) ?: null) ?></select>
+          <?php if (!empty($lead['course_interest'])): ?><div class="form-text">Lead asked about: <?= h($lead['course_interest']) ?></div><?php endif; ?>
         </div>
         <div class="col-12"><label class="form-label fw-600 small">Notes</label><textarea name="notes" class="form-control" rows="2"><?= h($d['notes']) ?></textarea></div>
         <div class="col-12">

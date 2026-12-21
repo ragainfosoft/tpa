@@ -217,6 +217,7 @@ class FacebookLeadService {
                $assignTo,
            ]);
         $leadId = (int)$db->lastInsertId();
+        leadLinkProgramme($db, $leadId, $m['course']);
 
         $this->afterCreate($leadId, $m, $phone, $source);
         return ['status' => 'created', 'lead_id' => $leadId];
@@ -260,6 +261,65 @@ class FacebookLeadService {
         $base = defined('SITE_URL') ? rtrim(SITE_URL, '/') : '';
         if (substr($base, -6) !== '/admin') $base .= '/admin';
         return $base . '/' . ltrim($path, '/');
+    }
+
+    // ── Pull recent leads (cron, "Sync now" button, auto-sync on Leads page) ──
+    /**
+     * Read the latest leads from every lead form on the Page and file any not
+     * seen before. Safe to run often: leads already filed are skipped.
+     * Returns ['ok' => bool, 'created' => n, 'duplicates' => n, 'errors' => n, 'message' => str].
+     */
+    public function syncRecent(int $perForm = 50): array {
+        $res = ['ok' => false, 'created' => 0, 'duplicates' => 0, 'errors' => 0, 'message' => ''];
+        if (getSetting('fb_leads_enabled', '0') !== '1') {
+            $res['message'] = 'Facebook/Instagram leads are switched off in Settings → Facebook Leads.';
+        } elseif (!$this->isConfigured()) {
+            $res['message'] = 'No Page access token set in Settings → Facebook Leads.';
+        } else {
+            $forms = $this->fetchPageForms();
+            if (!$forms['ok']) {
+                $res['message'] = 'Could not read lead forms from Meta: ' . $forms['error'];
+            } else {
+                $problems = [];
+                foreach ($forms['data']['data'] ?? [] as $form) {
+                    $formId = $form['id'] ?? '';
+                    if ($formId === '') continue;
+                    $leads = $this->fetchFormLeads($formId, $perForm);
+                    if (!$leads['ok']) { $res['errors']++; $problems[] = ($form['name'] ?? $formId) . ': ' . $leads['error']; continue; }
+                    foreach ($leads['data']['data'] ?? [] as $lead) {
+                        $leadgenId = (string) ($lead['id'] ?? '');
+                        if ($leadgenId === '' || $this->alreadyProcessed($leadgenId)) continue;
+                        try {
+                            $lead['form_id'] = $lead['form_id'] ?? $formId;
+                            $r = $this->saveLead($lead);
+                            $this->log($leadgenId, $lead, $r);
+                            if ($r['status'] === 'created') $res['created']++;
+                            elseif ($r['status'] === 'duplicate') $res['duplicates']++;
+                        } catch (Throwable $e) {
+                            $res['errors']++;
+                            $problems[] = $e->getMessage();
+                            $this->log($leadgenId, $lead, ['status' => 'error', 'error' => $e->getMessage()]);
+                        }
+                    }
+                }
+                $res['ok'] = $res['errors'] === 0;
+                $res['message'] = $res['created'] . ' new lead' . ($res['created'] === 1 ? '' : 's')
+                                . ($res['duplicates'] ? ', ' . $res['duplicates'] . ' matched existing leads' : '')
+                                . ($problems ? ' — problems: ' . implode('; ', array_slice($problems, 0, 3)) : '');
+            }
+        }
+        try {
+            $db = getDB();
+            $db->prepare('INSERT INTO settings (`key`, value) VALUES ("fb_last_sync_result", ?) ON DUPLICATE KEY UPDATE value = VALUES(value)')
+               ->execute([json_encode(['at' => date('Y-m-d H:i:s'), 'ok' => $res['ok'], 'created' => $res['created'], 'message' => $res['message']])]);
+        } catch (Throwable $e) { /* settings table always exists; ignore */ }
+        return $res;
+    }
+
+    /** Last sync: ['at' => 'Y-m-d H:i:s', 'ok' => bool, 'created' => n, 'message' => str] or null. */
+    public static function lastSync(): ?array {
+        $v = json_decode((string) getSetting('fb_last_sync_result', ''), true);
+        return is_array($v) && !empty($v['at']) ? $v : null;
     }
 
     // ── Audit log / idempotency ──────────────────────────────────────

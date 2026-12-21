@@ -146,7 +146,7 @@ require_once 'includes/header.php';
                 </div>
                 <div class="col-sm-6">
                   <label class="form-label-tpa" for="course-interest">Course Interest *</label>
-                  <select id="course-interest" name="course-interest" class="form-select-tpa" required>
+                  <select id="course-interest" name="course-interest" class="form-select-tpa" required data-tpa-courses>
                     <option value="">Select a course</option>
                     <option>KS1 (Year 1–2)</option>
                     <option>KS2 / SATs (Year 3–6)</option>

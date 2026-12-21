@@ -12,7 +12,7 @@ $db = getDB();
 // Key metrics
 $s = $db->query("SELECT
     (SELECT COUNT(*) FROM students WHERE status='active') as active_students,
-    (SELECT COUNT(*) FROM leads WHERE status NOT IN ('enrolled','lost')) as open_leads,
+    (SELECT COUNT(*) FROM leads WHERE status NOT IN (" . leadClosedStatusesSql() . ")) as open_leads,
     (SELECT COUNT(*) FROM batches WHERE is_active=1) as active_batches,
     (SELECT COALESCE(SUM(amount_due),0) FROM invoices WHERE status='overdue') as overdue_amount,
     (SELECT COALESCE(SUM(amount_due),0) FROM invoices WHERE status='paid' AND MONTH(created_at)=MONTH(NOW()) AND YEAR(created_at)=YEAR(NOW())) as collected_month,

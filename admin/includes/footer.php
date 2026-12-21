@@ -130,9 +130,40 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 });
 
+// Loading skeleton: tables stay hidden (CSS: table:not(.dt-ready)) until their
+// first data is drawn, with a shimmer placeholder in their place — so raw column
+// headers / unstyled rows never flash on screen.
+function dtSkeleton(el) {
+  const cols = Math.min(Math.max(el.querySelectorAll('thead th').length, 3), 8);
+  const shell = document.createElement('div');
+  shell.className = 'dt-shell';
+  el.parentNode.insertBefore(shell, el);
+  shell.appendChild(el);
+  const sk = document.createElement('div');
+  sk.className = 'dt-skeleton';
+  sk.setAttribute('aria-label', 'Loading…');
+  let rows = '<div class="dt-skeleton-row dt-skeleton-head">' + '<div class="dt-skeleton-cell"></div>'.repeat(cols) + '</div>';
+  for (let i = 0; i < 6; i++) rows += '<div class="dt-skeleton-row">' + '<div class="dt-skeleton-cell"></div>'.repeat(cols) + '</div>';
+  sk.innerHTML = rows;
+  shell.appendChild(sk);
+  let done = false;
+  function ready(api) {
+    if (done) return; done = true;
+    el.classList.add('dt-ready');
+    sk.remove();
+    shell.classList.add('dt-shell-ready');
+    if (api) { api.columns.adjust(); if (api.responsive) api.responsive.recalc(); }
+  }
+  $(el).one('error.dt', () => ready());      // never leave a skeleton up if loading fails
+  setTimeout(() => ready(), 20000);
+  return ready;
+}
+
 // Auto-init DataTables on any .dt-table (existing client-side convention)
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.dt-table').forEach(el => {
+    const ready = dtSkeleton(el);
+    $(el).one('init.dt', function () { ready($(el).DataTable()); });
     $(el).DataTable({
       pageLength: 50, order: [], responsive: true,
       language: { emptyTable: '<div class="empty-state"><i class="bi bi-inbox"></i><p>No records found</p></div>' }
@@ -144,6 +175,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const $t = $(el);
     const orderCol = el.dataset.orderCol;
     const idCol = el.dataset.idCol !== undefined ? parseInt(el.dataset.idCol, 10) : null;
+    const ready = dtSkeleton(el);
+    $t.one('init.dt', function () { ready($t.DataTable()); });
     const table = $t.DataTable({
       processing: true, serverSide: true, pageLength: 50, responsive: true,
       // Built-in search box is never read server-side; pages use their own [data-dt-filter] inputs
@@ -249,9 +282,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const submitUrl = action ? (action + (action.includes('?') ? '&' : '?') + 'ajax=1') : reloadUrl;
     const fd = new FormData(form);
     fd.append('ajax', '1');
+    const submitBtn = form.querySelector('[type=submit]');
+    if (submitBtn) submitBtn.disabled = true;
     fetch(submitUrl, { method: 'POST', body: fd })
-      .then(r => r.json().catch(() => ({})))
+      // A server error (500) or an HTML error page must not be reported as "Saved."
+      .then(r => r.json().catch(() => (r.ok ? {} : { ok: false, errors: ['Could not save (server error ' + r.status + '). Please check the form and try again.'] })))
       .then(data => {
+        if (submitBtn) submitBtn.disabled = false;
         if (data && data.redirect) { window.location.href = data.redirect; return null; }
         if (data && data.ok === false) {
           const msg = (data.errors || ['Please check the form and try again.']).join(' ');
@@ -261,7 +298,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (window.showToast) showToast('Saved.', 'success');
         return fetch(reloadUrl).then(r => r.text()).then(html => { modalBody.innerHTML = html; });
       })
-      .catch(() => { if (window.showToast) showToast('Something went wrong. Please try again.', 'danger'); });
+      .catch(() => { if (submitBtn) submitBtn.disabled = false; if (window.showToast) showToast('Something went wrong. Please try again.', 'danger'); });
   });
 
   // Auto-animate on plain filter-bar containers (non-table interactions)

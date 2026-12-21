@@ -35,13 +35,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (empty($errors)) {
         $ref = generateStudentRef();
-        $db->prepare('INSERT INTO students (student_ref,first_name,last_name,dob,year_group,school,gender,centre,join_date,notes,medical_notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-           ->execute([$ref, trim($data['first_name']), trim($data['last_name']), $data['dob']?:null, $data['year_group'], $data['school'], $data['gender'], $data['centre'], $data['join_date']?:null, $data['notes'], $data['medical_notes']]);
+        $v = studentFormValues($data);
+        $db->prepare('INSERT INTO students (student_ref,first_name,last_name,dob,year_group,programme_id,school,gender,centre,join_date,notes,medical_notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+           ->execute([$ref, $v['first_name'], $v['last_name'], $v['dob'], $v['year_group'], $v['programme_id'], $v['school'], $v['gender'], $v['centre'], $v['join_date'], $v['notes'], $v['medical_notes']]);
         $studentId = $db->lastInsertId();
 
         // Add parent
         $db->prepare('INSERT INTO student_parents (student_id,parent_name,relationship,email,phone,whatsapp,is_primary) VALUES (?,?,?,?,?,?,1)')
-           ->execute([$studentId, trim($data['parent_name']), $data['parent_relationship'], $data['parent_email'], $data['parent_phone'], $data['parent_whatsapp']]);
+           ->execute([$studentId, trim($data['parent_name']), in_array($data['parent_relationship'], ['Mother','Father','Guardian','Other'], true) ? $data['parent_relationship'] : 'Other',
+                      trim((string) $data['parent_email']) ?: null, trim((string) $data['parent_phone']) ?: null, trim((string) $data['parent_whatsapp']) ?: null]);
         $parentId = $db->lastInsertId();
 
         // Auto-create user account for parent if email provided
@@ -147,6 +149,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <div class="col-sm-4">
           <label class="form-label fw-600 small">Join Date</label>
           <input type="date" name="join_date" class="form-control" value="<?= h($data['join_date']) ?>">
+        </div>
+        <div class="col-sm-8">
+          <label class="form-label fw-600 small">Course</label>
+          <select name="programme_id" class="form-select"><?= programmeOptions((int) ($data['programme_id'] ?? 0) ?: null) ?></select>
         </div>
         <div class="col-12">
           <label class="form-label fw-600 small">Notes</label>

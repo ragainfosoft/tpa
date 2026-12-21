@@ -12,6 +12,7 @@ define('ADMIN_PATH', __DIR__ . '/../admin');
 require_once __DIR__ . '/../admin/includes/config.php';
 require_once __DIR__ . '/../admin/includes/db.php';
 require_once __DIR__ . '/../admin/includes/functions.php';
+require_once __DIR__ . '/../admin/includes/form-guard.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     http_response_code(405);
@@ -20,6 +21,19 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
+
+// ── Bot / spam protection (see admin/includes/form-guard.php) ──
+$bot = formBotCheck($input);
+if ($bot['action'] === 'drop') {          // certain bot: pretend it worked, save nothing
+    echo json_encode(['success' => true]);
+    exit;
+}
+if ($bot['action'] === 'limit') {
+    http_response_code(429);
+    echo json_encode(['success' => false, 'error' => 'Too many enquiries from your connection — please call us on 07772 922943 or try again in a few minutes.']);
+    exit;
+}
+$isSpam = $bot['action'] === 'spam';
 
 // Name: accept parent name, legacy name field, or fall back to child_name
 $childName = trim($input['child_name'] ?? '');
@@ -94,10 +108,10 @@ if ($errors) {
 try {
     $db = getDB();
 
-    // Check for duplicate
-    $dup = $db->prepare('SELECT id FROM leads WHERE (phone=? AND phone!="") OR (email=? AND email!="") LIMIT 1');
-    $dup->execute([$phone, $email]);
-    $existing = $dup->fetch();
+    // Check for duplicate (suspected spam never gets attached to a real lead)
+    $dup = $isSpam ? null : $db->prepare('SELECT id FROM leads WHERE (phone=? AND phone!="") OR (email=? AND email!="") LIMIT 1');
+    if ($dup) $dup->execute([$phone, $email]);
+    $existing = $dup ? $dup->fetch() : false;
 
     if ($existing) {
         // Add a follow-up note instead of creating duplicate
@@ -110,12 +124,15 @@ try {
     $db->prepare('INSERT INTO leads (name,email,phone,whatsapp,mother_phone,father_phone,emergency_phone,child_name,child_year,course_interest,centre,source,notes,status)
                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
        ->execute([$name,$email,$phone,$phone,$motherPhone ?: null,$fatherPhone ?: null,$emergencyPhone ?: null,
-                  $childName,$childYear,$courseInt,$centre,$sourceFinal,$notes,'new']);
+                  $childName,$childYear,$courseInt,$centre,$sourceFinal,
+                  $isSpam ? trim($notes . "\n\n[Spam filter: " . $bot['reason'] . ']') : $notes,
+                  $isSpam ? 'spam' : 'new']);
     $leadId = $db->lastInsertId();
+    leadLinkProgramme($db, (int) $leadId, $courseInt);
 
     // Optional: fire WhatsApp welcome
     $waTemplate = getSetting('wa_template_new_lead') ?? '';
-    if ($waTemplate && $phone) {
+    if ($waTemplate && $phone && !$isSpam) {
         require_once __DIR__ . '/../admin/includes/WhatsAppService.php';
         $wa  = new WhatsAppService();
         $msg = str_replace(['{parent_name}','{child_name}','{course}'],

@@ -47,6 +47,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
            ->execute([$name,$email,$phone,$whatsapp,$motherPh?:null,$fatherPh?:null,$emergPh?:null,
                       $childName,$childYear,$courseInt,$centre,$source,$notes,$assignedTo,$followupDate?:null]);
         $newId = $db->lastInsertId();
+        leadLinkProgramme($db, (int) $newId, $courseInt);
         logActivity('lead_added', "New lead #$newId: $name");
         setFlash('success', "Lead for $name added successfully.");
         if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true, 'id' => $newId]); exit; }

@@ -90,7 +90,7 @@ $pipeline = array_column($pipelineData, 'cnt', 'status');
 $followups = $db->query("SELECT l.id, l.name, l.child_year, l.course_interest, l.next_followup_date, l.status,
     u.name as assigned_name
     FROM leads l LEFT JOIN users u ON l.assigned_to = u.id
-    WHERE l.next_followup_date >= CURDATE() AND l.status NOT IN ('enrolled','lost')
+    WHERE l.next_followup_date >= CURDATE() AND l.status NOT IN (" . leadClosedStatusesSql() . ")
     ORDER BY l.next_followup_date ASC LIMIT 8")->fetchAll();
 
 // ── Overdue invoices ──────────────────────────────────
@@ -240,10 +240,10 @@ $feeGroups = [
       <canvas id="leadPie" height="160"></canvas>
       <div class="mt-3 small">
         <?php
-        $statusColors = ['new'=>'#17a2b8','contacted'=>'#0d6efd','follow_up'=>'#ffc107','assessment_booked'=>'#7c3aed','enrolled'=>'#198754','lost'=>'#6c757d'];
+        $statusColors = array_map(fn($st) => $st['color'], leadStatuses());
         foreach ($pipeline as $s => $c): $col = $statusColors[$s] ?? '#999'; ?>
           <span class="me-2"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:<?= $col ?>;"></span>
-          <?= h(str_replace('_',' ',ucfirst($s))) ?> (<?= $c ?>)</span>
+          <?= h(leadStatuses()[$s]['label'] ?? ucfirst(str_replace('_',' ',$s))) ?> (<?= $c ?>)</span>
         <?php endforeach; ?>
       </div>
     </div>

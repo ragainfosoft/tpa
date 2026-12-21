@@ -487,36 +487,39 @@ require_once 'includes/header.php';
     document.getElementById('tab-' + tab).classList.add('active');
   }
 
-  const summerForm = document.getElementById('summerForm');
-  if (summerForm) {
-    TpaForm.bindBlur(summerForm);
-    summerForm.addEventListener('submit', function(e) {
-      e.preventDefault();
-      if (!TpaForm.validate(summerForm)) return;
-      const btn = summerForm.querySelector('button[type="submit"]');
-      TpaForm.btnLoading(btn);
-      const fd = new FormData(summerForm);
-      TpaForm.postLead({
-        name:       fd.get('name')           || '',
-        email:      fd.get('email')          || '',
-        phone:      fd.get('phone')          || '',
-        child_name: fd.get('child_name')     || '',
-        year_group: fd.get('year_group')     || '',
-        subject:    'Summer Holiday Camp 2026',
-        centre:     fd.get('centre')         || '',
-        notes:      (fd.get('saturday_batch') ? 'Saturday batch: ' + fd.get('saturday_batch') + '. ' : '') + (fd.get('notes') || ''),
-        source:     'Website - Summer Camp 2026'
-      })
-      .then(() => {
-        summerForm.innerHTML = '<div style="text-align:center;padding:2rem 1rem;"><div style="font-size:3rem;margin-bottom:1rem;color:#ffab40;"><i class="fas fa-check-circle" aria-hidden="true"></i></div><h4 style="color:#fff;font-weight:800;">Booking Request Sent!</h4><p style="color:rgba(255,255,255,0.7);">We will confirm your place via WhatsApp or phone within 24 hours. Limited seats — we\'ll be in touch soon!</p><a href="https://wa.me/447772922943" class="btn-primary-tpa mt-3" style="justify-content:center;background:linear-gradient(135deg,#e65100,#ff6d00);border-color:transparent;"><i class="fab fa-whatsapp me-2"></i>Message Us on WhatsApp</a></div>';
-      })
-      .catch(() => {
-        btn.innerHTML = '<i class="fas fa-exclamation-circle me-2"></i>Try Again';
-        btn.style.background = '#dc3545';
-        setTimeout(() => TpaForm.btnReset(btn), 3500);
+  // TpaForm is set up by js/main.js (loaded in the footer, after this script)
+  document.addEventListener('tpa:forms-ready', function () {
+    const summerForm = document.getElementById('summerForm');
+    if (summerForm) {
+      TpaForm.bindBlur(summerForm);
+      summerForm.addEventListener('submit', function(e) {
+        e.preventDefault();
+        if (!TpaForm.validate(summerForm)) return;
+        const btn = summerForm.querySelector('button[type="submit"]');
+        TpaForm.btnLoading(btn);
+        const fd = new FormData(summerForm);
+        TpaForm.postLead({
+          name:       fd.get('name')           || '',
+          email:      fd.get('email')          || '',
+          phone:      fd.get('phone')          || '',
+          child_name: fd.get('child_name')     || '',
+          year_group: fd.get('year_group')     || '',
+          subject:    'Summer Holiday Camp 2026',
+          centre:     fd.get('centre')         || '',
+          notes:      (fd.get('saturday_batch') ? 'Saturday batch: ' + fd.get('saturday_batch') + '. ' : '') + (fd.get('notes') || ''),
+          source:     'Website - Summer Camp 2026'
+        })
+        .then(() => {
+          summerForm.innerHTML = '<div style="text-align:center;padding:2rem 1rem;"><div style="font-size:3rem;margin-bottom:1rem;color:#ffab40;"><i class="fas fa-check-circle" aria-hidden="true"></i></div><h4 style="color:#fff;font-weight:800;">Booking Request Sent!</h4><p style="color:rgba(255,255,255,0.7);">We will confirm your place via WhatsApp or phone within 24 hours. Limited seats — we\'ll be in touch soon!</p><a href="https://wa.me/447772922943" class="btn-primary-tpa mt-3" style="justify-content:center;background:linear-gradient(135deg,#e65100,#ff6d00);border-color:transparent;"><i class="fab fa-whatsapp me-2"></i>Message Us on WhatsApp</a></div>';
+        })
+        .catch(() => {
+          btn.innerHTML = '<i class="fas fa-exclamation-circle me-2"></i>Try Again';
+          btn.style.background = '#dc3545';
+          setTimeout(() => TpaForm.btnReset(btn), 3500);
+        });
       });
-    });
-  }
+    }
+  });
 </script>
 
 <?php require_once 'includes/footer.php'; ?>

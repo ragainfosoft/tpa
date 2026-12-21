@@ -26,21 +26,25 @@ $errors = [];
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     $errors = [];
+    try {
 
     if (empty(trim($_POST['first_name'] ?? ''))) $errors[] = 'First name required.';
     if (empty(trim($_POST['last_name'] ?? '')))  $errors[] = 'Last name required.';
 
     if (empty($errors)) {
-        $db->prepare('UPDATE students SET first_name=?,last_name=?,dob=?,year_group=?,school=?,gender=?,centre=?,join_date=?,notes=?,medical_notes=?,status=?,updated_at=NOW() WHERE id=?')
-           ->execute([trim($_POST['first_name']),trim($_POST['last_name']),$_POST['dob']?:null,$_POST['year_group'],$_POST['school'],$_POST['gender'],$_POST['centre'],$_POST['join_date']?:null,$_POST['notes'],$_POST['medical_notes'],$_POST['status'],$id]);
+        $v = studentFormValues($_POST);
+        $db->prepare('UPDATE students SET first_name=?,last_name=?,dob=?,year_group=?,programme_id=?,school=?,gender=?,centre=?,join_date=?,notes=?,medical_notes=?,status=?,updated_at=NOW() WHERE id=?')
+           ->execute([$v['first_name'],$v['last_name'],$v['dob'],$v['year_group'],$v['programme_id'],$v['school'],$v['gender'],$v['centre'],$v['join_date'],$v['notes'],$v['medical_notes'],$v['status'],$id]);
 
         // Update/insert primary parent
+        $pv = [trim((string) ($_POST['parent_name'] ?? '')), in_array($_POST['parent_relationship'] ?? '', ['Mother','Father','Guardian','Other'], true) ? $_POST['parent_relationship'] : 'Other',
+               trim((string) ($_POST['parent_email'] ?? '')) ?: null, trim((string) ($_POST['parent_phone'] ?? '')) ?: null, trim((string) ($_POST['parent_whatsapp'] ?? '')) ?: null];
         if ($parent) {
             $db->prepare('UPDATE student_parents SET parent_name=?,relationship=?,email=?,phone=?,whatsapp=? WHERE id=?')
-               ->execute([trim($_POST['parent_name']),$_POST['parent_relationship'],$_POST['parent_email'],$_POST['parent_phone'],$_POST['parent_whatsapp'],$parent['id']]);
-        } else {
+               ->execute([...$pv, $parent['id']]);
+        } elseif ($pv[0] !== '') {
             $db->prepare('INSERT INTO student_parents (student_id,parent_name,relationship,email,phone,whatsapp,is_primary) VALUES (?,?,?,?,?,?,1)')
-               ->execute([$id,trim($_POST['parent_name']),$_POST['parent_relationship'],$_POST['parent_email'],$_POST['parent_phone'],$_POST['parent_whatsapp']]);
+               ->execute([$id, ...$pv]);
         }
 
         logActivity('student_updated', "Student #$id updated");
@@ -51,6 +55,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Content-Type: application/json');
         echo json_encode(['ok' => false, 'errors' => $errors]);
         exit;
+    }
+
+    } catch (Throwable $e) {
+        error_log('student edit #' . $id . ': ' . $e->getMessage());
+        $errors[] = 'Could not save: ' . $e->getMessage();
+        if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => false, 'errors' => $errors]); exit; }
     }
 
     // Repopulate from POST on error
@@ -111,8 +121,8 @@ require_once __DIR__ . '/../includes/header.php';
           <label class="form-label fw-600 small">Centre</label>
           <select name="centre" class="form-select">
             <option value="">Select…</option>
-            <?php foreach (['Romford','Chelmsford','Online','Both'] as $c): ?>
-              <option value="<?= $c ?>" <?= ($student['centre']??'')===$c?'selected':'' ?>><?= $c ?></option>
+            <?php foreach (getBranchNames(false) as $c): ?>
+              <option value="<?= h($c) ?>" <?= ($student['centre']??'')===$c?'selected':'' ?>><?= h($c) ?></option>
             <?php endforeach; ?>
           </select>
         </div>
@@ -125,6 +135,11 @@ require_once __DIR__ . '/../includes/header.php';
           </select>
         </div>
         <div class="col-sm-4"><label class="form-label fw-600 small">Join Date</label><input type="date" name="join_date" class="form-control" value="<?= h($student['join_date'] ?? '') ?>"></div>
+        <div class="col-sm-8">
+          <label class="form-label fw-600 small">Course</label>
+          <select name="programme_id" class="form-select"><?= programmeOptions(isset($student['programme_id']) ? (int) $student['programme_id'] : null) ?></select>
+          <div class="form-text">Courses are managed in <a href="<?= SITE_URL ?>/settings/masters.php">Masters</a>.</div>
+        </div>
         <div class="col-12"><label class="form-label fw-600 small">Notes</label><textarea name="notes" class="form-control" rows="2"><?= h($student['notes'] ?? '') ?></textarea></div>
         <div class="col-12"><label class="form-label fw-600 small">Medical / SEN Notes</label><textarea name="medical_notes" class="form-control" rows="2"><?= h($student['medical_notes'] ?? '') ?></textarea></div>
       </div>

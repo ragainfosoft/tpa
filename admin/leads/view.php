@@ -35,7 +35,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     verifyCsrf();
 
     if ($_POST['action'] === 'update_status') {
-        $newStatus = $_POST['status'];
+        $newStatus = (string) ($_POST['status'] ?? '');
+        if (!isset(leadStatuses()[$newStatus])) { setFlash('danger', 'Unknown status.'); leadActionFinish($isAjax, 'view.php?id=' . $id); }
         $db->prepare('UPDATE leads SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$newStatus, $id]);
         logActivity('lead_status_change', "Lead #$id → $newStatus");
         setFlash('success', 'Status updated.');
@@ -224,8 +225,8 @@ $yearGroups  = getYearGroups();
         <input type="hidden" name="action" value="update_status">
         <div class="d-flex gap-2">
           <select name="status" class="form-select form-select-sm">
-            <?php foreach (['new','contacted','follow_up','assessment_booked','enrolled','lost'] as $s): ?>
-              <option value="<?= $s ?>" <?= $lead['status']===$s?'selected':'' ?>><?= str_replace('_',' ',ucfirst($s)) ?></option>
+            <?php foreach (leadStatuses() as $s => $st): if (!$st['active'] && $lead['status'] !== $s) continue; ?>
+              <option value="<?= h($s) ?>" <?= $lead['status']===$s?'selected':'' ?>><?= h($st['label']) ?></option>
             <?php endforeach; ?>
           </select>
           <button class="btn btn-sm btn-dark">Update</button>

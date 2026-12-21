@@ -153,6 +153,7 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
       <div class="d-flex flex-wrap gap-2 align-items-center">
         <span class="badge" style="background:rgba(245,166,35,.25);color:var(--gold);font-size:.75rem;"><?= h($student['student_ref']) ?></span>
         <span class="badge bg-light text-dark"><?= h($student['year_group'] ?? '—') ?></span>
+        <?php if ($course = programmeName(isset($student['programme_id']) ? (int) $student['programme_id'] : null)): ?><span class="badge" style="background:rgba(255,255,255,.18);"><i class="bi bi-book me-1"></i><?= h($course) ?></span><?php endif; ?>
         <span class="badge <?= $student['status']==='active'?'bg-success':($student['status']==='inactive'?'bg-secondary':'bg-warning text-dark') ?>"><?= ucfirst($student['status']) ?></span>
         <?php if ($student['centre']): ?><span class="badge" style="background:rgba(255,255,255,.1);"><?= h($student['centre']) ?></span><?php endif; ?>
       </div>
@@ -192,6 +193,7 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
         <?php foreach ([
           'Date of Birth' => $student['dob'] ? formatDate($student['dob']) : '—',
           'Year Group' => $student['year_group'] ?? '—',
+          'Course' => programmeName(isset($student['programme_id']) ? (int) $student['programme_id'] : null) ?: '—',
           'Gender' => $student['gender'] ?? '—',
           'School' => $student['school'] ?? '—',
           'Centre' => $student['centre'] ?? '—',
@@ -509,6 +511,11 @@ $avgPct = !empty($results) ? round(array_sum(array_column($results,'percentage')
           </select>
         </div>
         <div class="col-sm-4"><label class="form-label fw-600 small">Join Date</label><input type="date" name="join_date" class="form-control" value="<?= h($student['join_date'] ?? '') ?>"></div>
+        <div class="col-sm-8">
+          <label class="form-label fw-600 small">Course</label>
+          <select name="programme_id" class="form-select"><?= programmeOptions(isset($student['programme_id']) ? (int) $student['programme_id'] : null) ?></select>
+          <div class="form-text">Courses are managed in <a href="<?= SITE_URL ?>/settings/masters.php">Masters</a>.</div>
+        </div>
         <div class="col-12"><label class="form-label fw-600 small">Notes</label><textarea name="notes" class="form-control" rows="2"><?= h($student['notes'] ?? '') ?></textarea></div>
         <div class="col-12"><label class="form-label fw-600 small">Medical / SEN Notes</label><textarea name="medical_notes" class="form-control" rows="2"><?= h($student['medical_notes'] ?? '') ?></textarea></div>
       </div>

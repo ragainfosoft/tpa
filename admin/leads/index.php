@@ -53,24 +53,41 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
     );
 }
 
+// ── Facebook / Instagram lead sync (button + auto-sync when this page opens) ──
+if (isset($_GET['fb_sync']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_once __DIR__ . '/../includes/auth.php';
+    require_once __DIR__ . '/../includes/functions.php';
+    require_once __DIR__ . '/../includes/FacebookLeadService.php';
+    startSecureSession();
+    requireLogin();
+    header('Content-Type: application/json');
+    if (!verifyCsrf(false)) { echo json_encode(['ok' => false, 'message' => 'Session expired — refresh the page.']); exit; }
+    $auto = $_GET['fb_sync'] === 'auto';
+    $last = FacebookLeadService::lastSync();
+    // Auto-sync at most every 10 minutes, and only when the integration is on
+    if ($auto && (getSetting('fb_leads_enabled', '0') !== '1' || ($last && strtotime($last['at']) > time() - 600))) {
+        echo json_encode(['ok' => true, 'skipped' => true, 'created' => 0]); exit;
+    }
+    @set_time_limit(60);
+    $res = (new FacebookLeadService())->syncRecent(50);
+    if (!$auto) logActivity('fb_leads_synced', $res['message']);
+    echo json_encode($res);
+    exit;
+}
+
 $page_title   = 'Lead CRM';
 $page_section = 'leads';
 require_once __DIR__ . '/../includes/header.php';
+require_once __DIR__ . '/../includes/FacebookLeadService.php';
+$fbOn   = getSetting('fb_leads_enabled', '0') === '1';
+$fbLast = FacebookLeadService::lastSync();
 
 $db = getDB();
 
-// Kanban columns config
-$columns = [
-    'new'               => ['label' => 'New',               'color' => '#17a2b8'],
-    'contacted'         => ['label' => 'Contacted',         'color' => '#0d6efd'],
-    'follow_up'         => ['label' => 'Follow-Up',         'color' => '#ffc107'],
-    'assessment_booked' => ['label' => 'Assessment Booked', 'color' => '#7c3aed'],
-    'enrolled'          => ['label' => 'Enrolled',          'color' => '#198754'],
-    'lost'              => ['label' => 'Lost',              'color' => '#6c757d'],
-];
-
-// All statuses, including spam, for the table-view filter dropdown and KPI cards
-$allStatuses = $columns + ['spam' => ['label' => 'Spam', 'color' => '#343a40']];
+// Statuses come from Masters → Lead statuses. $allStatuses: every active one
+// (KPI cards, filter); $columns: the ones shown as pipeline columns.
+$allStatuses = array_map(fn($st) => ['label' => $st['label'], 'color' => $st['color'], 'closed' => $st['closed'], 'board' => $st['board']], leadStatuses(true));
+$columns     = array_filter($allStatuses, fn($st) => $st['board']);
 
 // Fetch all active staff for assign (include branch managers)
 $staffList = $db->query('SELECT id, name FROM users WHERE role IN ("admin","staff","branch_manager") AND is_active = 1 ORDER BY name')->fetchAll();
@@ -112,9 +129,9 @@ foreach (array_keys($columns) as $s) $kanbanData[$s] = [];
 
 $allLeads = $db->query("SELECT l.*, u.name as assigned_name FROM leads l
     LEFT JOIN users u ON l.assigned_to = u.id
-    WHERE status NOT IN ('enrolled','lost','spam')
-    ORDER BY FIELD(status,'new','contacted','follow_up','assessment_booked'), created_at DESC")->fetchAll();
-foreach ($allLeads as $l) $kanbanData[$l['status']][] = $l;
+    WHERE status NOT IN (" . leadClosedStatusesSql() . ")
+    ORDER BY created_at DESC")->fetchAll();
+foreach ($allLeads as $l) if (isset($kanbanData[$l['status']])) $kanbanData[$l['status']][] = $l;
 
 // Update status via AJAX POST (CSRF-protected)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])) {
@@ -122,7 +139,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
     if (!verifyCsrf(false)) { echo json_encode(['ok'=>false,'error'=>'CSRF']); exit; }
     $id  = (int)$_POST['lead_id'];
     $st  = $_POST['new_status'];
-    if ($id > 0 && array_key_exists($st, $columns)) {
+    if ($id > 0 && array_key_exists($st, leadStatuses(true))) {
         $db->prepare('UPDATE leads SET status = ?, updated_at = NOW() WHERE id = ?')->execute([$st, $id]);
         logActivity('lead_status_change', "Lead #$id moved to $st");
     }
@@ -134,7 +151,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
 <div class="page-header">
   <div>
     <h1><i class="bi bi-funnel me-2" style="color:var(--gold);"></i>Lead CRM</h1>
-    <p class="text-muted mb-0 small"><?= number_format($total) ?> leads total</p>
+    <p class="text-muted mb-0 small"><?= number_format($total) ?> leads total
+      <span class="ms-2" id="fbSyncInfo" title="<?= h($fbLast['message'] ?? '') ?>">
+        <i class="bi bi-meta"></i>
+        <?php if (!$fbOn): ?><a href="../settings/index.php?tab=facebook" class="text-muted">Facebook/Instagram leads off — set up</a>
+        <?php elseif ($fbLast): ?>Meta leads synced <?= h(timeAgo($fbLast['at'])) ?><?= !$fbLast['ok'] ? ' — <span class="text-danger">' . h(mb_strimwidth($fbLast['message'], 0, 90, '…')) . '</span>' : '' ?>
+        <?php else: ?>Meta leads not synced yet<?php endif; ?>
+      </span>
+    </p>
   </div>
   <div class="d-flex gap-2 align-items-center flex-wrap">
     <!-- View toggle -->
@@ -142,6 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
       <a href="?view=kanban" class="btn <?= $view==='kanban'?'btn-dark':'btn-outline-secondary' ?>"><i class="bi bi-columns-gap me-1"></i>Kanban</a>
       <a href="?view=table" class="btn <?= $view==='table'?'btn-dark':'btn-outline-secondary' ?>"><i class="bi bi-table me-1"></i>Table</a>
     </div>
+    <button type="button" class="btn btn-sm btn-outline-primary" id="fbSyncBtn" title="Fetch new Facebook / Instagram lead form submissions now"><i class="bi bi-arrow-repeat me-1"></i>Sync Meta leads</button>
     <button type="button" class="btn btn-sm btn-dark" data-bs-toggle="modal" data-bs-target="#addLeadModal"><i class="bi bi-plus-lg me-1"></i>New Lead</button>
   </div>
 </div>
@@ -165,13 +190,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
 <!-- ── KANBAN VIEW ─────────────────────────────────── -->
 <div class="kanban-board">
   <?php
-  $avatarColors = ['new'=>'#17a2b8','contacted'=>'#0d6efd','follow_up'=>'#e67e22','assessment_booked'=>'#7c3aed','enrolled'=>'#198754','lost'=>'#6c757d'];
-  foreach ($columns as $status => $col): if ($status === 'enrolled' || $status === 'lost') continue;
+  $avatarColors = array_map(fn($c) => $c['color'], $allStatuses);
+  foreach ($columns as $status => $col): if ($col['closed']) continue;
     $count = count($kanbanData[$status]);
   ?>
     <div class="kanban-col" id="col-<?= $status ?>" data-status="<?= $status ?>">
       <div class="kanban-col-header">
-        <h6 style="color:<?= $col['color'] ?>;"><?= $col['label'] ?></h6>
+        <h6 style="color:<?= $col['color'] ?>;"><?= h($col['label']) ?></h6>
         <span style="background:<?= $col['color'] ?>22;color:<?= $col['color'] ?>;font-size:.65rem;font-weight:800;padding:2px 8px;border-radius:20px;border:1px solid <?= $col['color'] ?>44;"><?= $count ?></span>
       </div>
       <div class="kanban-drop" id="drop-<?= $status ?>">
@@ -229,7 +254,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
     <div class="col-sm-2">
       <select data-dt-filter="status" class="form-select form-select-sm">
         <option value="">All statuses</option>
-        <?php foreach ($allStatuses as $s => $c): ?><option value="<?= $s ?>" <?= $fStatus===$s?'selected':'' ?>><?= $c['label'] ?></option><?php endforeach; ?>
+        <?php foreach ($allStatuses as $s => $c): ?><option value="<?= $s ?>" <?= $fStatus===$s?'selected':'' ?>><?= h($c['label']) ?></option><?php endforeach; ?>
       </select>
     </div>
     <div class="col-sm-2">
@@ -377,6 +402,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_update_status'])
 <?php
 $extra_js = <<<'JS'
 <script>
+// ── Meta (Facebook/Instagram) lead sync: button + quiet auto-sync on page open ──
+(function () {
+  const btn = document.getElementById('fbSyncBtn');
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+  const run = (mode) => {
+    const fd = new FormData(); fd.append('csrf_token', csrf);
+    return fetch('index.php?fb_sync=' + mode, { method: 'POST', body: fd }).then(r => r.json());
+  };
+  const reloadIfNew = (res) => { if (res && res.created > 0) setTimeout(() => location.reload(), 1200); };
+  btn?.addEventListener('click', () => {
+    btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Syncing…';
+    run('now').then(res => {
+      btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sync Meta leads';
+      if (window.showToast) showToast(res.message || 'Done', res.ok ? 'success' : 'danger');
+      reloadIfNew(res);
+    }).catch(() => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sync Meta leads'; });
+  });
+  run('auto').then(res => {
+    if (res && !res.skipped && res.created > 0 && window.showToast) showToast(res.message, 'success');
+    reloadIfNew(res);
+  }).catch(() => {});
+})();
 // ── Kanban drag-and-drop ─────────────────────────────
 document.querySelectorAll('.kanban-drop').forEach(zone => {
   Sortable.create(zone, {

@@ -39,6 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                $_POST['next_followup_date'] ?: null,
                $id
            ]);
+        leadLinkProgramme($db, $id, $_POST['course_interest'] ?? '');
         logActivity('lead_updated', "Lead #$id updated");
         setFlash('success', 'Lead updated successfully.');
         if ($isAjax) { header('Content-Type: application/json'); echo json_encode(['ok' => true]); exit; }

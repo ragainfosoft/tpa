@@ -22,7 +22,7 @@ $feesSummary = $db->prepare('SELECT SUM(CASE WHEN status IN ("unpaid","overdue")
 $feesSummary->execute([$childId]); $feesSummary = $feesSummary->fetch();
 
 // Recent invoices
-$recentInvoices = $db->prepare('SELECT * FROM invoices WHERE student_id=? ORDER BY due_date DESC LIMIT 5');
+$recentInvoices = $db->prepare('SELECT * FROM invoices WHERE student_id=? AND amount_due > 0 ORDER BY due_date DESC LIMIT 5');
 $recentInvoices->execute([$childId]); $recentInvoices = $recentInvoices->fetchAll();
 
 // Recent results

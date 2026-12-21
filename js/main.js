@@ -130,6 +130,65 @@ document.addEventListener('DOMContentLoaded', function () {
   // =============================================
   // TPA FORM ENGINE — shared validation + submit
   // =============================================
+  // ---- Anti-spam guard + central course list (api/form-config.php) ----
+  // Every enquiry carries a signed token (proves the form was loaded in a
+  // browser) and a hidden honeypot field that only bots fill in.
+  const TpaGuard = (function () {
+    const apiUrl    = window.tpaApiUrl || '/tpaAG/api/contact-form.php';
+    const configUrl = apiUrl.replace(/contact-form\.php.*$/, 'form-config.php');
+    let lastForm = null;
+    let config   = null;
+    const load = () => fetch(configUrl, { credentials: 'same-origin' })
+      .then(r => r.ok ? r.json() : null).catch(() => null)
+      .then(c => { if (c) config = c; return config; });
+    const ready = load();
+
+    // Honeypot: a visually hidden text field in every form
+    document.querySelectorAll('form').forEach(f => {
+      if (f.querySelector('[name="company_website"]')) return;
+      const w = document.createElement('div');
+      w.setAttribute('aria-hidden', 'true');
+      w.style.cssText = 'position:absolute!important;left:-9999px!important;width:1px;height:1px;overflow:hidden;';
+      w.innerHTML = '<label>Company website<input type="text" name="company_website" tabindex="-1" autocomplete="off" value=""></label>';
+      f.appendChild(w);
+    });
+    document.addEventListener('submit', e => { lastForm = e.target; }, true);
+
+    // Course dropdowns marked data-tpa-courses come from Admin → Masters → Courses
+    ready.then(c => {
+      if (!c || !Array.isArray(c.courses) || !c.courses.length) return;
+      document.querySelectorAll('select[data-tpa-courses]').forEach(sel => {
+        const current = sel.value;
+        const ph = sel.querySelector('option[value=""]');
+        sel.innerHTML = '';
+        if (ph) sel.appendChild(ph);
+        c.courses.forEach(co => {
+          if (/^not sure/i.test(co.name)) return;
+          const o = document.createElement('option');
+          o.value = co.name;
+          o.textContent = co.name + (co.years && co.name.indexOf(co.years) < 0 && !/adult/i.test(co.years) ? ' (' + co.years + ')' : '');
+          sel.appendChild(o);
+        });
+        const ns = document.createElement('option');
+        ns.value = 'Not sure – please advise'; ns.textContent = 'Not sure – please advise';
+        sel.appendChild(ns);
+        if (current) sel.value = current;
+      });
+    });
+
+    return {
+      /** Extra fields to merge into an enquiry payload. */
+      fields() {
+        const p = config ? Promise.resolve(config) : load();   // retry once if the first load failed
+        return p.then(c => {
+          const hp = lastForm && lastForm.querySelector ? lastForm.querySelector('[name="company_website"]') : null;
+          return { _tk: (c && c.token) || '', _hp: hp ? hp.value : '' };
+        });
+      }
+    };
+  })();
+  window.TpaGuard = TpaGuard;
+
   const TpaForm = {
     EMAIL_RE: /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/,
     PHONE_RE: /^[\+\d][\d\s\-\(\)\.]{8,19}$/,  // lenient: 9-20 chars of digits/spaces/dashes
@@ -229,11 +288,11 @@ document.addEventListener('DOMContentLoaded', function () {
     },
 
     postLead(payload) {
-      return fetch(window.tpaApiUrl || '/tpaAG/api/contact-form.php', {
+      return TpaGuard.fields().then(extra => fetch(window.tpaApiUrl || '/tpaAG/api/contact-form.php', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(payload)
-      }).then(r => { if (!r.ok && r.status !== 200) throw new Error(r.status); return r.json(); });
+        body:    JSON.stringify(Object.assign({}, payload, extra))
+      })).then(r => { if (!r.ok && r.status !== 200) throw new Error(r.status); return r.json(); });
     },
 
     // Map "How did you hear" dropdown values → DB enum
@@ -247,6 +306,9 @@ document.addEventListener('DOMContentLoaded', function () {
       return fallback || 'Website';
     }
   };
+
+  window.TpaForm = TpaForm;
+  document.dispatchEvent(new Event('tpa:forms-ready'));
 
   // ---- Contact Form (#contactForm) ----
   const contactForm = document.getElementById('contactForm');

@@ -218,35 +218,38 @@ require_once 'includes/header.php';
     el.classList.add('active');
     document.getElementById('tab-' + tab).classList.add('active');
   }
-  const easterForm = document.getElementById('easterForm');
-  if (easterForm) {
-    TpaForm.bindBlur(easterForm);
-    easterForm.addEventListener('submit', function(e) {
-      e.preventDefault();
-      if (!TpaForm.validate(easterForm)) return;
-      const btn = easterForm.querySelector('button[type="submit"]');
-      TpaForm.btnLoading(btn);
-      const fd = new FormData(easterForm);
-      TpaForm.postLead({
-        name:       fd.get('name')       || '',
-        email:      fd.get('email')      || '',
-        phone:      fd.get('phone')      || '',
-        child_name: fd.get('child_name') || '',
-        year_group: fd.get('year_group') || '',
-        subject:    fd.get('subject')    || 'Easter Holiday Course',
-        centre:     fd.get('centre')     || '',
-        source:     'Website - Easter Camp'
-      })
-      .then(() => {
-        easterForm.innerHTML = '<div style="text-align:center;padding:2rem 1rem;"><div style="font-size:3rem;margin-bottom:1rem;color:#4caf50;"><i class="fas fa-check-circle" aria-hidden="true"></i></div><h4 style="color:#fff;font-weight:800;">Booking Request Sent!</h4><p style="color:rgba(255,255,255,0.7);">We will confirm your place via WhatsApp or phone within 24 hours. Please ensure payment is made before the deadline.</p><a href="https://wa.me/447772922943" class="btn-primary-tpa mt-3" style="justify-content:center;"><i class="fab fa-whatsapp me-2"></i>Message Us on WhatsApp</a></div>';
-      })
-      .catch(() => {
-        btn.innerHTML = '<i class="fas fa-exclamation-circle me-2"></i>Try Again';
-        btn.style.background = '#dc3545';
-        setTimeout(() => TpaForm.btnReset(btn), 3500);
+  // TpaForm is set up by js/main.js (loaded in the footer, after this script)
+  document.addEventListener('tpa:forms-ready', function () {
+    const easterForm = document.getElementById('easterForm');
+    if (easterForm) {
+      TpaForm.bindBlur(easterForm);
+      easterForm.addEventListener('submit', function(e) {
+        e.preventDefault();
+        if (!TpaForm.validate(easterForm)) return;
+        const btn = easterForm.querySelector('button[type="submit"]');
+        TpaForm.btnLoading(btn);
+        const fd = new FormData(easterForm);
+        TpaForm.postLead({
+          name:       fd.get('name')       || '',
+          email:      fd.get('email')      || '',
+          phone:      fd.get('phone')      || '',
+          child_name: fd.get('child_name') || '',
+          year_group: fd.get('year_group') || '',
+          subject:    fd.get('subject')    || 'Easter Holiday Course',
+          centre:     fd.get('centre')     || '',
+          source:     'Website - Easter Camp'
+        })
+        .then(() => {
+          easterForm.innerHTML = '<div style="text-align:center;padding:2rem 1rem;"><div style="font-size:3rem;margin-bottom:1rem;color:#4caf50;"><i class="fas fa-check-circle" aria-hidden="true"></i></div><h4 style="color:#fff;font-weight:800;">Booking Request Sent!</h4><p style="color:rgba(255,255,255,0.7);">We will confirm your place via WhatsApp or phone within 24 hours. Please ensure payment is made before the deadline.</p><a href="https://wa.me/447772922943" class="btn-primary-tpa mt-3" style="justify-content:center;"><i class="fab fa-whatsapp me-2"></i>Message Us on WhatsApp</a></div>';
+        })
+        .catch(() => {
+          btn.innerHTML = '<i class="fas fa-exclamation-circle me-2"></i>Try Again';
+          btn.style.background = '#dc3545';
+          setTimeout(() => TpaForm.btnReset(btn), 3500);
+        });
       });
-    });
-  }
+    }
+  });
 </script>
 
 <?php require_once 'includes/footer.php'; ?>

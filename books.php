@@ -768,10 +768,11 @@ require_once 'includes/header.php';
                 + 'Fulfilment: ' + ful
                 + (msg ? '\n\nMessage:\n' + msg : '');
 
-      fetch(window.tpaApiUrl || '<?= SITE_URL ?>/api/contact-form.php', {
+      var guard = window.TpaGuard ? window.TpaGuard.fields() : Promise.resolve({});
+      guard.then(function (extra) { return fetch(window.tpaApiUrl || '<?= SITE_URL ?>/api/contact-form.php', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(Object.assign({}, extra, {
           name:       name.value.trim(),
           email:      email.value.trim(),
           phone:      phone.value.trim(),
@@ -780,8 +781,8 @@ require_once 'includes/header.php';
           centre:     centre,
           notes:      notes,
           source:     'Website - Book Enquiry'
-        })
-      })
+        }))
+      }); })
       .then(function (r) { return r.json().catch(function () { return { success: r.ok }; }); })
       .then(function (d) {
         if (!d || d.success === false) throw new Error(d && d.error ? d.error : 'Please try again');

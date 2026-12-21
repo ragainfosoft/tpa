@@ -130,17 +130,8 @@ function getSetting(string $key, string $default = ''): string {
 // ── Status Badges ───────────────────────────────────
 
 function leadStatusBadge(string $status): string {
-    $map = [
-        'new'               => 'badge bg-info text-dark',
-        'contacted'         => 'badge bg-primary',
-        'follow_up'         => 'badge bg-warning text-dark',
-        'assessment_booked' => 'badge bg-purple text-white',
-        'enrolled'          => 'badge bg-success',
-        'lost'              => 'badge bg-secondary',
-        'spam'              => 'badge bg-dark',
-    ];
-    $class = $map[$status] ?? 'badge bg-secondary';
-    return '<span class="' . $class . '">' . h(str_replace('_', ' ', ucfirst($status))) . '</span>';
+    $s = leadStatuses()[$status] ?? ['label' => ucfirst(str_replace('_', ' ', $status)), 'color' => '#6c757d'];
+    return '<span class="badge" style="background:' . h($s['color']) . ';color:' . contrastText($s['color']) . ';">' . h($s['label']) . '</span>';
 }
 
 function invoiceStatusBadge(string $status): string {
@@ -243,3 +234,34 @@ function waLink(string $number, string $message = ''): string {
 
 // ── Monthly fee reconciliation ──────────────────────
 require_once __DIR__ . '/fees.php';
+// ── Courses / lead statuses / lead sources masters ──
+require_once __DIR__ . '/masters.php';
+
+/**
+ * Clean the student form fields before saving. Blank optional fields become
+ * NULL — MySQL strict mode rejects '' for ENUM/DATE columns (gender, dob…),
+ * which used to make "Save" fail silently.
+ */
+function studentFormValues(array $in): array {
+    $date = function ($v) {
+        $v = trim((string) $v);
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) ? $v : null;
+    };
+    $opt = fn($v) => ($v = trim((string) $v)) === '' ? null : $v;
+    $pid = (int) ($in['programme_id'] ?? 0);
+    if ($pid && programmeName($pid) === '') $pid = 0;
+    return [
+        'first_name'    => trim((string) ($in['first_name'] ?? '')),
+        'last_name'     => trim((string) ($in['last_name'] ?? '')),
+        'dob'           => $date($in['dob'] ?? ''),
+        'year_group'    => $opt($in['year_group'] ?? ''),
+        'programme_id'  => $pid ?: null,
+        'school'        => $opt($in['school'] ?? ''),
+        'gender'        => in_array($in['gender'] ?? '', ['Male', 'Female', 'Other', 'Prefer not to say'], true) ? $in['gender'] : null,
+        'centre'        => $opt($in['centre'] ?? ''),
+        'join_date'     => $date($in['join_date'] ?? ''),
+        'notes'         => $opt($in['notes'] ?? ''),
+        'medical_notes' => $opt($in['medical_notes'] ?? ''),
+        'status'        => in_array($in['status'] ?? '', ['active', 'inactive', 'suspended', 'left'], true) ? $in['status'] : 'active',
+    ];
+}

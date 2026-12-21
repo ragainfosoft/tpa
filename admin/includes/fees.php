@@ -66,6 +66,7 @@ function feeStatusSql(string $monthExpr = 'i.billing_month'): string {
     $od  = "DATE_ADD($m, INTERVAL " . (feeOverdueDay() - 1) . " DAY)";
     return "(CASE
         WHEN i.id IS NOT NULL AND i.status IN ('cancelled','refunded') THEN 'cancelled'
+        WHEN i.id IS NOT NULL AND i.amount_due <= 0.005 AND COALESCE(pp.paid, 0) <= 0.005 THEN 'no_fee'
         WHEN i.id IS NOT NULL AND i.amount_due - COALESCE(pp.paid, 0) - i.written_off <= 0.005 THEN
             (CASE WHEN i.written_off > 0 THEN 'written_off'
                   WHEN COALESCE(pp.last_paid, $due) <= $due THEN 'paid'
@@ -84,6 +85,7 @@ function feeStatuses(): array {
         'unpaid'      => ['Unpaid',      'info',      'bi-hourglass-split'],
         'late'        => ['Late',        'warning',   'bi-exclamation-circle-fill'],
         'overdue'     => ['Overdue',     'danger',    'bi-exclamation-triangle-fill'],
+        'no_fee'      => ['No fee',      'secondary', 'bi-slash-circle'],
         'cancelled'   => ['Cancelled',   'secondary', 'bi-x-circle'],
     ];
 }
