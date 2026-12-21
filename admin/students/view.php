@@ -124,6 +124,9 @@ $attPct = $attStats['total'] > 0 ? round($attStats['present'] / $attStats['total
 .student-hero { background: linear-gradient(135deg, var(--navy) 0%, #1a2e52 100%); border-radius: 16px; padding: 28px 32px; color: white; margin-bottom: 24px; position: relative; overflow: hidden; }
 .student-hero::before { content:''; position:absolute; top:-40px; right:-40px; width:200px; height:200px; background:rgba(245,166,35,.12); border-radius:50%; }
 .student-hero::after { content:''; position:absolute; bottom:-60px; right:80px; width:150px; height:150px; background:rgba(245,166,35,.07); border-radius:50%; }
+/* decorative circles must never sit on top of the Edit / WhatsApp buttons */
+.student-hero::before, .student-hero::after { pointer-events:none; z-index:0; }
+.student-hero > * { position:relative; z-index:1; }
 .student-avatar { width:72px;height:72px;border-radius:50%;background:var(--gold);display:flex;align-items:center;justify-content:center;font-size:2rem;font-weight:900;color:var(--navy);flex-shrink:0; }
 .tab-btn { padding:8px 18px;border-radius:8px;font-size:.83rem;font-weight:600;border:none;background:transparent;color:#64748b;transition:.2s; cursor:pointer; }
 .tab-btn.active { background:var(--navy);color:#fff; }
