@@ -21,7 +21,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
     $params = [];
     if ($fCourse === 'none') { $where .= ' AND s.programme_id IS NULL'; }
     elseif ((int) $fCourse) { $where .= ' AND s.programme_id = ?'; $params[] = (int) $fCourse; }
-    if ($search)  { $where .= ' AND (s.first_name LIKE ? OR s.last_name LIKE ? OR s.student_ref LIKE ? OR p.email LIKE ? OR p.phone LIKE ?)'; $p = "%$search%"; $params = [$p,$p,$p,$p,$p]; }
+    if ($search)  { $where .= ' AND (s.first_name LIKE ? OR s.last_name LIKE ? OR s.student_ref LIKE ? OR p.email LIKE ? OR p.phone LIKE ?)'; $p = "%$search%"; array_push($params, $p, $p, $p, $p, $p); }
     if ($fYear)   { $where .= ' AND s.year_group = ?'; $params[] = $fYear; }
     if ($fStatus) { $where .= ' AND s.status = ?'; $params[] = $fStatus; }
     if ($fCentre) { $where .= ' AND s.centre = ?'; $params[] = $fCentre; }
@@ -68,7 +68,7 @@ $fCentre  = $_GET['centre'] ?? '';
 
 $where  = '1=1';
 $params = [];
-if ($search)  { $where .= ' AND (s.first_name LIKE ? OR s.last_name LIKE ? OR s.student_ref LIKE ? OR p.email LIKE ? OR p.phone LIKE ?)'; $p = "%$search%"; $params = [$p,$p,$p,$p,$p]; }
+if ($search)  { $where .= ' AND (s.first_name LIKE ? OR s.last_name LIKE ? OR s.student_ref LIKE ? OR p.email LIKE ? OR p.phone LIKE ?)'; $p = "%$search%"; array_push($params, $p, $p, $p, $p, $p); }
 if ($fYear)   { $where .= ' AND s.year_group = ?'; $params[] = $fYear; }
 if ($fStatus) { $where .= ' AND s.status = ?'; $params[] = $fStatus; }
 if ($fCentre) { $where .= ' AND s.centre = ?'; $params[] = $fCentre; }

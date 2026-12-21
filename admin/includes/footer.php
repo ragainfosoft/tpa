@@ -204,10 +204,28 @@ document.addEventListener('DOMContentLoaded', () => {
     if (window.autoAnimate) {
       table.on('draw', () => { const body = el.querySelector('tbody'); if (body) autoAnimate(body); });
     }
+    // Reload only when a filter value really changed. (Typing fires "input",
+    // then leaving the box fires "change" — that second, needless reload put the
+    // loading overlay over the table just as a row was clicked, so the click
+    // never reached the row.)
     let debounceTimer;
+    const filterState = () => [...document.querySelectorAll('[data-dt-filter]')].map(f => f.dataset.dtFilter + '=' + f.value).join('&');
+    let lastState = filterState();
+    const reloadIfChanged = () => {
+      clearTimeout(debounceTimer);
+      const st = filterState();
+      if (st === lastState) return;
+      lastState = st;
+      table.ajax.reload();
+    };
+    table.on('preXhr.dt', () => { lastState = filterState(); });
     document.querySelectorAll('[data-dt-filter]').forEach(f => {
-      f.addEventListener('input', () => { clearTimeout(debounceTimer); debounceTimer = setTimeout(() => table.ajax.reload(), 300); });
-      f.addEventListener('change', () => table.ajax.reload());
+      const isText = f.tagName === 'INPUT' && !['checkbox', 'radio', 'hidden'].includes(f.type);
+      f.addEventListener('input', () => {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(reloadIfChanged, isText ? 300 : 0);
+      });
+      f.addEventListener('change', reloadIfChanged);
     });
   });
 
