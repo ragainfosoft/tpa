@@ -45,7 +45,7 @@
   --shadow-lg: 0 16px 48px rgba(0,0,0,0.12);
 
   --container-width: 1280px;
-  --header-height: 96px;
+  --header-height: 116px;
   --section-padding: clamp(48px, 8vw, 96px);
 
   --transition-fast: 150ms ease;
@@ -159,7 +159,7 @@ ul { margin: 0; padding: 0; }
 .header-inner { height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: #fff; }
 .brand:hover { color: #fff; }
-.brand img { width: auto; height: 80px; display: block; }
+.brand img { width: auto; height: 104px; display: block; }
 .brand-text { display: flex; flex-direction: column; align-items: center; line-height: 1; }
 .brand-main { font-family: var(--font-heading); font-weight: 800; font-size: 22px; letter-spacing: 0.01em; text-transform: uppercase; color: #fff; }
 .brand-sub { display: flex; align-items: center; gap: 6px; font-family: var(--font-heading); font-weight: 700; font-size: 10.5px; letter-spacing: 0.38em; text-transform: uppercase; color: var(--brand-primary); margin-top: 5px; padding-left: 0.38em; }
@@ -520,7 +520,7 @@ a.contact-item:hover { border-color: var(--brand-primary); color: var(--text-pri
   .award-grid { grid-template-columns: repeat(3, 1fr); }
 }
 @media (max-width: 960px) {
-  :root { --header-height: 80px; }
+  :root { --header-height: 92px; }
   .nav, .header-actions .btn { display: none; }
   .burger { display: inline-flex; }
   .mobile-nav { display: block; pointer-events: none; }
@@ -559,7 +559,7 @@ a.contact-item:hover { border-color: var(--brand-primary); color: var(--text-pri
   .float-card { padding: 10px 12px; }
   .float-card.fc-1 { top: 6%; }
   .brand-main { font-size: 17px; }
-  .brand img { width: auto; height: 66px; }
+  .brand img { width: auto; height: 82px; }
   .video-card .play { width: 48px; height: 48px; }
   .facts { grid-template-columns: 1fr 1fr; gap: 10px; }
   .fact { padding: 14px; flex-direction: column; align-items: flex-start; gap: 8px; }
