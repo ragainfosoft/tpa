@@ -36,7 +36,7 @@ $wa_text = rawurlencode("Hi Box Music Academy, I'd like to book a free trial les
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="<?= SITE_URL ?>/css/style.css?v=7">
+  <link rel="stylesheet" href="<?= SITE_URL ?>/css/style.css?v=8">
 
   <script type="application/ld+json">
   <?= json_encode([
@@ -61,7 +61,7 @@ $wa_text = rawurlencode("Hi Box Music Academy, I'd like to book a free trial les
   <header class="site-header" id="siteHeader">
     <div class="container header-inner">
       <a href="<?= SITE_URL ?>/index.php" class="brand" aria-label="Box Music Academy home">
-        <img src="<?= SITE_URL ?>/images/brand/logo-160.webp" srcset="<?= SITE_URL ?>/images/brand/logo-240.webp 2x" width="129" height="104" alt="Box Music Academy">
+        <img src="<?= SITE_URL ?>/images/brand/logo-104.webp" srcset="<?= SITE_URL ?>/images/brand/logo-208.webp 2x, <?= SITE_URL ?>/images/brand/logo-312.webp 3x" width="123" height="104" alt="Box Music Academy">
       </a>
 
       <nav aria-label="Main">
