@@ -12,7 +12,7 @@ require_once 'includes/header.php';
       <h1>Unlock your musical potential.</h1>
       <p class="lead">We exist to make learning music accessible and enjoyable, and to help every student discover the confidence that comes from playing.</p>
     </div>
-    <img class="logo-full" src="<?= SITE_URL ?>/images/brand/logo-480.webp" srcset="<?= SITE_URL ?>/images/brand/logo-960.webp 2x" width="598" height="480" alt="Box Music Academy logo">
+    <img class="logo-full" src="<?= SITE_URL ?>/images/brand/logo-480.webp?v=<?= BMA_ASSET_V ?>" srcset="<?= SITE_URL ?>/images/brand/logo-960.webp?v=<?= BMA_ASSET_V ?> 2x" width="574" height="480" alt="Box Music Academy logo">
   </div>
 </section>
 

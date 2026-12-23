@@ -5,6 +5,7 @@
 // Pages read from here; edit text here rather than in the templates.
 // =====================================================
 
+const BMA_ASSET_V = '12'; // bump when images are replaced in place, so browsers fetch the new file
 const BMA_PRICE_30 = 17;
 const BMA_PRICE_60 = 34;
 
