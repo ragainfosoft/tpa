@@ -15,8 +15,7 @@
       <div class="footer-grid">
         <div>
           <a href="<?= SITE_URL ?>/index.php" class="brand" aria-label="Box Music Academy home">
-            <img src="<?= SITE_URL ?>/images/brand/emblem-96.png" width="48" height="48" alt="" loading="lazy">
-            <span class="brand-text"><span class="brand-main">Box Music</span><span class="brand-sub">Academy</span></span>
+            <img src="<?= SITE_URL ?>/images/brand/logo-80.png" srcset="<?= SITE_URL ?>/images/brand/logo-160.webp 2x, <?= SITE_URL ?>/images/brand/logo-240.webp 3x" width="99" height="80" alt="Box Music Academy" loading="lazy">
           </a>
           <p>Unlock your musical potential. Piano, guitar, violin, singing and music theory lessons for every age and ability across Essex.</p>
           <div class="socials">

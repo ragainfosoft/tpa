@@ -36,7 +36,7 @@ $wa_text = rawurlencode("Hi Box Music Academy, I'd like to book a free trial les
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="<?= SITE_URL ?>/css/style.css?v=2">
+  <link rel="stylesheet" href="<?= SITE_URL ?>/css/style.css?v=6">
 
   <script type="application/ld+json">
   <?= json_encode([
@@ -49,7 +49,7 @@ $wa_text = rawurlencode("Hi Box Music Academy, I'd like to book a free trial les
     'location' => array_map(fn($ct) => ['@type' => 'Place', 'name' => 'Box Music Academy ' . $ct['name'], 'address' => ['@type' => 'PostalAddress', 'streetAddress' => $ct['street'], 'addressLocality' => $ct['town'], 'postalCode' => $ct['postcode'], 'addressRegion' => 'Essex', 'addressCountry' => 'GB']], $BMA_CENTRES),
     'sameAs' => ['https://www.facebook.com/profile.php?id=100065087106248'],
     'url' => 'https://boxmusicacademy.com/',
-    'logo' => 'https://boxmusicacademy.com' . SITE_URL . '/images/brand/emblem-512.png',
+    'logo' => 'https://boxmusicacademy.com' . SITE_URL . '/images/brand/logo-240.png',
   ], JSON_UNESCAPED_SLASHES) ?>
   </script>
   <script>window.bmaApiUrl = '<?= TPA_API_URL ?>'; window.bmaConfigUrl = '<?= TPA_SITE_URL ?>/api/form-config.php';</script>
@@ -61,8 +61,7 @@ $wa_text = rawurlencode("Hi Box Music Academy, I'd like to book a free trial les
   <header class="site-header" id="siteHeader">
     <div class="container header-inner">
       <a href="<?= SITE_URL ?>/index.php" class="brand" aria-label="Box Music Academy home">
-        <img src="<?= SITE_URL ?>/images/brand/emblem-96.png" srcset="<?= SITE_URL ?>/images/brand/emblem-192.webp 2x" width="48" height="48" alt="">
-        <span class="brand-text"><span class="brand-main">Box Music</span><span class="brand-sub">Academy</span></span>
+        <img src="<?= SITE_URL ?>/images/brand/logo-80.png" srcset="<?= SITE_URL ?>/images/brand/logo-160.webp 2x, <?= SITE_URL ?>/images/brand/logo-240.webp 3x" width="99" height="80" alt="Box Music Academy">
       </a>
 
       <nav aria-label="Main">
