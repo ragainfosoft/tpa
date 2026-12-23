@@ -1,0 +1,5 @@
+# HyperFrames working files and renders (final video lives in boxmusic/media/videos/promo.mp4)
+.hyperframes/
+renders/
+node_modules/
+.DS_Store

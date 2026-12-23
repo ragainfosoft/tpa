@@ -1,0 +1,53 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; overflow: hidden; background: #010101; }
+    /* Stage = the logo file at 1500 x 1000; emblem centre lands at (540, 960); keyboard at (633, 862) */
+    #open-cam { position: absolute; inset: 0; transform-origin: 633px 862px; }
+    #open-stage {
+      position: absolute; left: -192px; top: 540px; width: 1500px; height: 1000px;
+      transform-origin: 50% 42%;
+    }
+    #open-stage img { position: absolute; inset: 0; width: 100%; height: 100%; }
+    /* Instruments: the full logo, revealed upward from the box mouth */
+    #open-inst {
+      --r: 30%;
+      -webkit-mask-image: linear-gradient(to top, transparent 0%, transparent 28%, #000 31%, #000 var(--r), transparent calc(var(--r) + 14%));
+              mask-image: linear-gradient(to top, transparent 0%, transparent 28%, #000 31%, #000 var(--r), transparent calc(var(--r) + 14%));
+    }
+    /* The box itself, always on top of the instruments */
+    #open-box {
+      clip-path: polygon(28.9% 50.8%, 33.2% 44.4%, 50.5% 49.3%, 66.4% 44.4%, 71.3% 51.3%, 65.8% 67.4%, 49.8% 72.5%, 33.8% 67.4%);
+    }
+    #open-hook { position: absolute; left: 140px; right: 140px; top: 300px; text-align: center; }
+    #open-kicker { font: 700 40px/1 Outfit, sans-serif; letter-spacing: 0.14em; color: #FFB800; text-transform: uppercase; }
+    #open-title { margin-top: 22px; font: 800 132px/1 Outfit, sans-serif; letter-spacing: -0.02em; color: #fff; }
+    #open-title .acc { color: #F97316; }
+  </style>
+  <div id="root" data-composition-id="open" data-width="1080" data-height="1920">
+    <div id="open-cam">
+      <div id="open-stage">
+        <img id="open-inst" src="assets/img/logo-full.png" alt="">
+        <img id="open-box" src="assets/img/logo-full.png" alt="">
+      </div>
+    </div>
+    <div id="open-hook">
+      <div id="open-kicker">Box Music Academy</div>
+      <div id="open-title">What's<br><span class="acc">inside?</span></div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // f0: closed box + hook already on screen (thumbnail).
+    tl.set("#open-inst", { "--r": "30%" }, 0);
+    // Box nudges as it is about to open (spring on scale only).
+    tl.fromTo("#open-stage", { scale: 1 }, { scale: 1.035, duration: 0.18, ease: "power2.out" }, 1.2)
+      .to("#open-stage", { scale: 1, duration: 0.5, ease: "back.out(2.2)" }, 1.38);
+    // Instruments rise out of the box.
+    tl.fromTo("#open-inst", { "--r": "30%" }, { "--r": "118%", duration: 1.15, ease: "expo.out" }, 1.35);
+    // Hook line leaves cleanly before the dive.
+    tl.to("#open-hook", { opacity: 0, filter: "blur(8px)", duration: 0.2, ease: "power2.in" }, 3.3);
+    // Dive into the keyboard (zoom-through), ends filling the frame with keys.
+    tl.fromTo("#open-cam", { scale: 1 }, { scale: 7, duration: 0.72, ease: "power3.in" }, 3.55);
+    window.__timelines["open"] = tl;
+  </script>
+</template>

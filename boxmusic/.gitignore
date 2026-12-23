@@ -1,0 +1,3 @@
+# Raw source media (originals with full student names) — never commit or deploy
+temp/
+.DS_Store

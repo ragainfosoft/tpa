@@ -1,0 +1,50 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; overflow: hidden; }
+    .pf-flood { position: absolute; inset: 0; transform-origin: 50% 100%; }
+    #pf-orange { background: #F97316; }
+    #pf-cream { background: #FFF7ED; }
+    #pf-head { position: absolute; left: 124px; right: 200px; top: 300px; }
+    #pf-kicker { font: 700 40px/1 Outfit, sans-serif; letter-spacing: 0.14em; text-transform: uppercase; color: #C2410C; }
+    #pf-title { margin-top: 18px; font: 800 136px/1 Outfit, sans-serif; letter-spacing: -0.02em; color: #171717; }
+    #pf-title .acc { color: #C2410C; }
+    .cert { position: absolute; width: 450px; background: #fff; padding: 14px; border-radius: 6px;
+            box-shadow: 0 24px 60px rgba(60, 30, 10, 0.22), 0 4px 10px rgba(60, 30, 10, 0.12); }
+    .cert img { display: block; width: 100%; height: auto; }
+    #pf-c1 { left: 110px; top: 670px; }
+    #pf-c2 { left: 520px; top: 720px; }
+    .stamp { position: absolute; padding: 16px 22px; border-radius: 8px; font: 800 40px/1 Outfit, sans-serif; letter-spacing: 0.02em;
+             box-shadow: 0 10px 24px rgba(0,0,0,0.18); white-space: nowrap; }
+    .stamp small { display: block; margin-top: 8px; font: 600 28px/1 Inter, sans-serif; letter-spacing: 0; }
+    #pf-s1 { left: 130px; top: 1010px; background: #C2410C; color: #fff; }
+    #pf-s2 { left: 420px; top: 1120px; background: #FFB800; color: #171717; }
+  </style>
+  <div id="root" data-composition-id="proof" data-width="1080" data-height="1920">
+    <div id="pf-orange" class="pf-flood"></div>
+    <div id="pf-cream" class="pf-flood"></div>
+    <div id="pf-head">
+      <div id="pf-kicker">Exam success</div>
+      <div id="pf-title">Real<br><span class="acc">results.</span></div>
+    </div>
+    <div id="pf-c1" class="cert"><img src="assets/img/mtb-piano-grade4-merit.webp" alt=""></div>
+    <div id="pf-c2" class="cert"><img src="assets/img/lcm-guitar-distinction.webp" alt=""></div>
+    <div id="pf-s1" class="stamp">MERIT<small>Grade 4 Piano · MTB</small></div>
+    <div id="pf-s2" class="stamp">DISTINCTION<small>Guitar · LCM</small></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // Colour flood: orange rises over the duet, cream follows it.
+    tl.fromTo("#pf-orange", { scaleY: 0 }, { scaleY: 1, duration: 0.42, ease: "power2.inOut" }, 0);
+    tl.fromTo("#pf-cream", { scaleY: 0 }, { scaleY: 1, duration: 0.42, ease: "power2.inOut" }, 0.22);
+    // Headline: kicker, then words.
+    tl.fromTo("#pf-kicker", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.17, ease: "power4.out" }, 0.62);
+    tl.fromTo("#pf-title", { opacity: 0, filter: "blur(10px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, 0.7);
+    // Certificates drop in from above and settle at a slight angle.
+    tl.fromTo("#pf-c1", { y: -1500, rotation: -14 }, { y: 0, rotation: -5, duration: 0.75, ease: "expo.out" }, 0.95);
+    tl.fromTo("#pf-c2", { y: -1500, rotation: 14 }, { y: 0, rotation: 4, duration: 0.75, ease: "expo.out" }, 1.4);
+    // Stamps land (spring on scale only).
+    tl.fromTo("#pf-s1", { opacity: 0, scale: 1.8, rotation: -8 }, { opacity: 1, scale: 1, rotation: -3, duration: 0.42, ease: "back.out(1.4)" }, 2.1);
+    tl.fromTo("#pf-s2", { opacity: 0, scale: 1.8, rotation: 8 }, { opacity: 1, scale: 1, rotation: 3, duration: 0.42, ease: "back.out(1.4)" }, 2.55);
+    window.__timelines["proof"] = tl;
+  </script>
+</template>
